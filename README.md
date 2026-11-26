@@ -8,7 +8,8 @@ An offline iPhone player for the Teenage Engineering EP–136 K.O. Sidekick. Dec
 2. Select the **K.O.—SEND** target, then choose your development team in **Signing & Capabilities**. The project uses automatic signing. If needed, add your Apple account in **Xcode → Settings → Accounts** and enable Developer Mode on the phone.
 3. Select your iPhone as the run destination and press **Run**. Once the app is installed, you can disconnect the Mac.
 4. Set the Sidekick’s USB input to **Multi** and connect it to the iPhone with a USB-C data cable. Wait for **Connected**.
-5. Tap **Load track** in the artwork and title row on each deck and pick a WAV, AIFF, MP3, AAC, or M4A from **On My iPhone** in Files. Tap the same row to replace a track. Rotate to landscape to see both decks side by side.
+5. Tap the folder icon in the header and choose a folder under **On My iPhone** in Files. The library includes WAV, AIFF, MP3, AAC, and M4A tracks in that folder and its subfolders. Audio stays in Files, and K.O.—SEND remembers the artwork, tempo, beat grid, and waveform on this device.
+6. Tap **Load track** in either deck’s artwork and title row to browse the library, then select a track to load it paused. Use the browser’s top controls to sort and filter. **Played** marks tracks that have started normal playback during this app session. To replace a track, tap its artwork and title row again.
 
 The waveform is the seek control. Playing tracks continue through screen lock. With the Sidekick disconnected, **Play** mixes both decks through the current iPhone or Simulator audio output. Changing audio outputs or interrupting playback pauses each deck at its current position. Press **Play** to resume on the new output.
 

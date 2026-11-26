@@ -19,45 +19,34 @@ struct TrackMetadata: Sendable {
 struct LocalTrack: Equatable, Sendable {
     static let formats = ["wav", "aif", "aiff", "mp3", "aac", "m4a"]
 
+    private let instanceID = UUID()
     let url: URL
     let name: String
     let duration: Double
+    private let access: LibraryFolderAccess
 
-    static func importFile(_ source: URL, into directory: URL) throws -> LocalTrack {
-        guard formats.contains(source.pathExtension.lowercased()) else {
-            throw ImportError.unsupportedFormat
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.instanceID == rhs.instanceID }
+
+    // The caller has already coordinated this read against the linked folder.
+    static func open(_ url: URL, access: LibraryFolderAccess) throws -> LocalTrack {
+        let decoder = try TrackDecoder(url: url)
+        guard decoder.frameCount > 0 else { throw ImportError.empty }
+        try decoder.prepare(outputRate: decoder.sourceFormat.mSampleRate, position: 0)
+        var firstFrame = [Float](repeating: 0, count: Int(decoder.channels))
+        let read = try firstFrame.withUnsafeMutableBufferPointer {
+            try decoder.read(into: $0.baseAddress!, frames: 1)
         }
+        guard read == 1 else { throw ImportError.empty }
+        return LocalTrack(url: url, name: url.lastPathComponent, duration: decoder.duration, access: access)
+    }
 
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-
-        let metadata = try source.resourceValues(forKeys: [.isRegularFileKey, .isUbiquitousItemKey])
-        guard metadata.isUbiquitousItem != true else { throw ImportError.useLocalFiles }
-        guard metadata.isRegularFile == true else { throw ImportError.unsupportedFormat }
-
-        let destination = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(source.pathExtension)
-        do {
-            try FileManager.default.copyItem(at: source, to: destination)
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                                                  ofItemAtPath: destination.path)
-            let decoder = try TrackDecoder(url: destination)
-            guard decoder.frameCount > 0 else { throw ImportError.empty }
-            try decoder.prepare(outputRate: decoder.sourceFormat.mSampleRate, position: 0)
-            var firstFrame = [Float](repeating: 0, count: Int(decoder.channels))
-            let read = try firstFrame.withUnsafeMutableBufferPointer {
-                try decoder.read(into: $0.baseAddress!, frames: 1)
-            }
-            guard read == 1 else { throw ImportError.empty }
-            return LocalTrack(url: destination, name: source.lastPathComponent, duration: decoder.duration)
-        } catch {
-            try? FileManager.default.removeItem(at: destination)
-            throw error
-        }
+    func makeDecoder() throws -> TrackDecoder {
+        try access.read(url) { try TrackDecoder(url: $0) }
     }
 
     func readMetadata() async -> TrackMetadata? {
-        let asset = AVURLAsset(url: url)
-        guard let items = try? await asset.load(.commonMetadata), !Task.isCancelled else { return nil }
+        guard let asset = try? access.read(url, { AVURLAsset(url: $0) }),
+              let items = try? await asset.load(.commonMetadata), !Task.isCancelled else { return nil }
 
         let title = await Self.firstText(for: .commonIdentifierTitle, in: items)
         let artist = await Self.firstText(for: .commonIdentifierArtist, in: items)
@@ -93,7 +82,7 @@ struct LocalTrack: Equatable, Sendable {
     }
 
     func waveform() throws -> [Float] {
-        let decoder = try TrackDecoder(url: url)
+        let decoder = try makeDecoder()
         let rate = min(12_000, decoder.sourceFormat.mSampleRate)
         try decoder.prepare(outputRate: rate, position: 0)
         let channels = Int(decoder.channels)
@@ -135,13 +124,12 @@ struct LocalTrack: Equatable, Sendable {
 }
 
 enum ImportError: LocalizedError {
-    case unsupportedFormat, unsupportedChannels, useLocalFiles, empty
+    case unsupportedFormat, unsupportedChannels, empty
 
     var errorDescription: String? {
         switch self {
         case .unsupportedFormat: "Choose an unprotected WAV, AIFF, MP3, or AAC file."
         case .unsupportedChannels: "Choose a mono or stereo audio file."
-        case .useLocalFiles: "Copy the track to On My iPhone in Files, then load it again."
         case .empty: "This audio file is empty."
         }
     }

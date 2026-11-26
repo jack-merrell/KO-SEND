@@ -14,6 +14,10 @@
 		D10000000000000000000005 /* USBOutput.c in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000005 /* USBOutput.c */; };
 		D10000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000009 /* Assets.xcassets */; };
 		D10000000000000000000007 /* TempoAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000A /* TempoAnalysis.swift */; };
+		D1000000000000000000000B /* TrackLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000B /* TrackLibrary.swift */; };
+		D1000000000000000000000C /* LibraryDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000C /* LibraryDatabase.swift */; };
+		D1000000000000000000000D /* TrackBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000D /* TrackBrowser.swift */; };
+		D1000000000000000000000E /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000E /* LaunchScreen.storyboard */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +31,10 @@
 		D20000000000000000000008 /* K.O.—SEND.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "K.O.—SEND.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		D20000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D2000000000000000000000A /* TempoAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TempoAnalysis.swift; sourceTree = "<group>"; };
+		D2000000000000000000000B /* TrackLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackLibrary.swift; sourceTree = "<group>"; };
+		D2000000000000000000000C /* LibraryDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDatabase.swift; sourceTree = "<group>"; };
+		D2000000000000000000000D /* TrackBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackBrowser.swift; sourceTree = "<group>"; };
+		D2000000000000000000000E /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -59,6 +67,10 @@
 				D20000000000000000000005 /* USBOutput.c */,
 				D20000000000000000000006 /* USBOutput.h */,
 				D20000000000000000000009 /* Assets.xcassets */,
+				D2000000000000000000000B /* TrackLibrary.swift */,
+				D2000000000000000000000C /* LibraryDatabase.swift */,
+				D2000000000000000000000D /* TrackBrowser.swift */,
+				D2000000000000000000000E /* LaunchScreen.storyboard */,
 				D20000000000000000000007 /* Info.plist */,
 			);
 			path = Sources;
@@ -129,6 +141,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D1000000000000000000000E /* LaunchScreen.storyboard in Resources */,
 				D10000000000000000000006 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -145,6 +158,9 @@
 				D10000000000000000000003 /* LocalTrack.swift in Sources */,
 				D10000000000000000000007 /* TempoAnalysis.swift in Sources */,
 				D10000000000000000000004 /* StreamPump.swift in Sources */,
+				D1000000000000000000000B /* TrackLibrary.swift in Sources */,
+				D1000000000000000000000C /* LibraryDatabase.swift in Sources */,
+				D1000000000000000000000D /* TrackBrowser.swift in Sources */,
 				D10000000000000000000005 /* USBOutput.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

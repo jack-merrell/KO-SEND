@@ -17,7 +17,6 @@ final class DeckPlayer {
         var isQuantized = false
         fileprivate(set) var tempoRatio = 1.0
         fileprivate(set) var isTempoSynced = false
-        var isAnalyzingTempo = false
         var position: Double = 0
         var isPlaying = false
         var isPreparing = false
@@ -26,9 +25,8 @@ final class DeckPlayer {
         fileprivate(set) var cuePosition: Double?
         fileprivate(set) var isCuePreviewing = false
 
-        @ObservationIgnored fileprivate var metadataLoad: Task<Void, Never>?
-        @ObservationIgnored fileprivate var waveformLoad: Task<Void, Never>?
-        @ObservationIgnored fileprivate var tempoAnalysis: Task<Void, Never>?
+        @ObservationIgnored fileprivate var libraryTrackID: UUID?
+        @ObservationIgnored fileprivate var normalPlaybackStart: UInt64 = 0
         @ObservationIgnored fileprivate var pump: StreamPump?
         @ObservationIgnored fileprivate var stream: PCMStream?
         @ObservationIgnored fileprivate var streamStart: Double = 0
@@ -92,6 +90,7 @@ final class DeckPlayer {
     private(set) var masterDeckIndex: UInt32?
     var route: RouteState = .local
     var issue: Issue?
+    private(set) var playedTracks: Set<UUID> = []
 
     @ObservationIgnored private let session = AVAudioSession.sharedInstance()
     @ObservationIgnored private var active = false
@@ -105,7 +104,6 @@ final class DeckPlayer {
     @ObservationIgnored private var retired: [(stream: PCMStream, epoch: UInt64)] = []
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var ticker: Timer?
-    @ObservationIgnored private var importDirectory: URL?
 
     deinit {
         idleOutputTask?.cancel()
@@ -155,86 +153,40 @@ final class DeckPlayer {
         primeOutput()
     }
 
-    func importTrack(from url: URL, on deck: Deck) {
-        guard !deck.isImporting else { return }
+    func loadTrack(_ id: UUID, from library: TrackLibrary, on deck: Deck) async -> Bool {
+        guard !deck.isImporting else { return false }
+        deck.isImporting = true
+        defer { deck.isImporting = false }
         do {
-            let directory = try trackDirectory()
-            deck.isImporting = true
-            Task { [weak self, weak deck] in
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result { try LocalTrack.importFile(url, into: directory) }
-                }.value
-                guard let self, let deck else { return }
-                deck.isImporting = false
-                switch result {
-                case .success(let track):
-                    let replaced = deck.track
-                    clearStream(on: deck)
-                    if masterDeckIndex == deck.index {
-                        for follower in decks where follower.index != deck.index {
-                            setFollowing(false, on: follower)
-                        }
-                    }
-                    setFollowing(false, on: deck)
-                    deck.hasManualTempo = false
-                    setTempoRatio(1, on: deck)
-                    deck.track = track
-                    deck.metadata = nil
-                    deck.metadataLoad?.cancel()
-                    deck.metadataLoad = Task.detached(priority: .utility) { [weak deck] in
-                        let metadata = await track.readMetadata()
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run { [weak deck] in
-                            guard let deck, deck.track == track else { return }
-                            deck.metadata = metadata
-                            deck.metadataLoad = nil
-                        }
-                    }
-                    deck.position = 0
-                    deck.cuePosition = 0
-                    deck.waveform = []
-                    deck.tempoAnalysis?.cancel()
-                    deck.bpm = nil
-                    deck.beatGrid = nil
-                    deck.isQuantized = false
-                    deck.isAnalyzingTempo = true
-                    deck.tempoAnalysis = Task.detached(priority: .utility) { [weak self, weak deck] in
-                        let tempo = try? track.analyzeTempo()
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run { [weak self, weak deck] in
-                            guard let self, let deck, deck.track == track else { return }
-                            deck.bpm = tempo?.bpm
-                            deck.beatGrid = tempo?.beatGrid
-                            deck.isQuantized = deck.beatGrid != nil
-                            self.installBeatGrid(for: deck)
-                            deck.isAnalyzingTempo = false
-                            deck.tempoAnalysis = nil
-                        }
-                    }
-                    if !active, keepsOutputPrimed { refreshRoute(forPlayback: true) }
-                    primeOutput()
-                    if let replaced { try? FileManager.default.removeItem(at: replaced.url) }
-                    deck.waveformLoad?.cancel()
-                    deck.waveformLoad = Task.detached(priority: .utility) { [weak deck] in
-                        let peaks = try? track.waveform()
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run { [weak deck] in
-                            guard let deck, deck.track == track else { return }
-                            deck.waveform = peaks ?? []
-                            deck.waveformLoad = nil
-                        }
-                    }
-                case .failure(let error):
-                    issue = Issue(title: "Couldn't load track", detail: error.localizedDescription)
-                }
+            let selected = try await library.load(id)
+            clearStream(on: deck)
+            if masterDeckIndex == deck.index {
+                for follower in decks where follower.index != deck.index { setFollowing(false, on: follower) }
             }
+            setFollowing(false, on: deck)
+            deck.hasManualTempo = false
+            setTempoRatio(1, on: deck)
+            deck.track = selected.track
+            deck.libraryTrackID = selected.id
+            deck.metadata = selected.analysis.metadata
+            deck.position = 0
+            deck.cuePosition = 0
+            deck.waveform = selected.peaks
+            deck.bpm = selected.analysis.bpm
+            deck.beatGrid = selected.analysis.beatGrid
+            deck.isQuantized = deck.beatGrid != nil
+            if !active, keepsOutputPrimed { refreshRoute(forPlayback: true) }
+            primeOutput()
+            return true
         } catch {
             issue = Issue(title: "Couldn't load track", detail: error.localizedDescription)
+            return false
         }
     }
 
     func toggle(_ deck: Deck) {
         if deck.isCuePreviewing {
+            if let stream = deck.stream { deck.normalPlaybackStart = DDStreamPlayedFrames(stream.pointer) }
             deck.isCuePreviewing = false
             installBeatGrid(for: deck)
         } else if deck.isPreparing {
@@ -243,6 +195,7 @@ final class DeckPlayer {
             bufferPausedDeck(deck)
         } else if deck.isPlaying {
             if let stream = deck.stream { DDStreamSetPlaying(stream.pointer, false) }
+            markPlayedIfRendered(deck)
             deck.pump?.setRefilling(false)
             deck.isPlaying = false
             deck.isWaitingForBeat = false
@@ -429,18 +382,6 @@ final class DeckPlayer {
         })
     }
 
-    private func trackDirectory() throws -> URL {
-        if let importDirectory { return importDirectory }
-        let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let directory = cache.appendingPathComponent("DualDeckTracks", isDirectory: true)
-        if FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.removeItem(at: directory)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        importDirectory = directory
-        return directory
-    }
-
     private func handleInterruption(_ type: AVAudioSession.InterruptionType) {
         switch type {
         case .began:
@@ -619,6 +560,7 @@ final class DeckPlayer {
                 deck.isWaitingForBeat = true
                 DDStreamQueueBeatStart(stream.pointer)
             }
+            deck.normalPlaybackStart = DDStreamPlayedFrames(stream.pointer)
             DDStreamSetPlaying(stream.pointer, true)
             deck.pump?.setRefilling(true)
             _ = DDOutputSetStream(output, deck.index, stream.pointer)
@@ -670,6 +612,7 @@ final class DeckPlayer {
     }
 
     private func clearStream(on deck: Deck) {
+        markPlayedIfRendered(deck)
         deck.pendingStart = nil
         deck.bufferedSampleRate = nil
         deck.startOnMasterBeat = false
@@ -743,6 +686,13 @@ final class DeckPlayer {
         if deck.position != position { deck.position = position }
     }
 
+    private func markPlayedIfRendered(_ deck: Deck) {
+        guard deck.isPlaying, !deck.isCuePreviewing, let id = deck.libraryTrackID,
+              !playedTracks.contains(id), let stream = deck.stream,
+              DDStreamPlayedFrames(stream.pointer) > deck.normalPlaybackStart else { return }
+        playedTracks.insert(id)
+    }
+
     private func tick() {
         if let output {
             let epoch = DDOutputRenderEpoch(output)
@@ -754,6 +704,7 @@ final class DeckPlayer {
                 deck.isWaitingForBeat = false
             }
             updatePosition(deck)
+            markPlayedIfRendered(deck)
             var status: OSStatus = noErr
             if DDStreamDrained(stream.pointer, &status) {
                 if status == noErr {

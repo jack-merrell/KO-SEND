@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="27200" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="sbC-5X-QFj">
+    <device id="retina6_12" orientation="landscape" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="27200"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="BYW-fJ-27k">
+            <objects>
+                <viewController id="sbC-5X-QFj" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Fuw-2Z-Ec7">
+                        <rect key="frame" x="0.0" y="0.0" width="852" height="393"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="MZ9-eH-6bt">
+                                <rect key="frame" x="330" y="165.5" width="192" height="62"/>
+                                <subviews>
+                                    <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="KOLogo" translatesAutoresizingMaskIntoConstraints="NO" id="GpR-PW-pak">
+                                        <rect key="frame" x="0.0" y="0.0" width="74" height="35"/>
+                                        <constraints>
+                                            <constraint firstAttribute="width" constant="74" id="iYm-3c-y7u"/>
+                                            <constraint firstAttribute="height" constant="35" id="c9f-DS-kCA"/>
+                                        </constraints>
+                                    </imageView>
+                                    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="vZr-N8-Rhf">
+                                        <rect key="frame" x="74" y="13" width="27" height="3"/>
+                                        <color key="backgroundColor" white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                        <constraints>
+                                            <constraint firstAttribute="width" constant="27" id="o7X-xf-FkK"/>
+                                            <constraint firstAttribute="height" constant="3" id="p6Z-Wz-btg"/>
+                                        </constraints>
+                                    </view>
+                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="SEND" lineBreakMode="clipping" translatesAutoresizingMaskIntoConstraints="NO" id="n5c-s3-qvW">
+                                        <rect key="frame" x="111" y="1" width="68" height="30"/>
+                                        <fontDescription key="fontDescription" type="system" weight="light" pointSize="25"/>
+                                        <color key="textColor" white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                    </label>
+                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="ファイルプレーヤー" lineBreakMode="clipping" translatesAutoresizingMaskIntoConstraints="NO" id="wtf-nb-R2Q">
+                                        <rect key="frame" x="0.0" y="35" width="192" height="27"/>
+                                        <fontDescription key="fontDescription" type="system" weight="medium" pointSize="22"/>
+                                        <color key="textColor" red="0.9450980392" green="0.3529411765" blue="0.1333333333" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                    </label>
+                                </subviews>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="192" id="W58-B0-4nA"/>
+                                    <constraint firstAttribute="height" constant="62" id="kaX-sb-V3q"/>
+                                    <constraint firstItem="GpR-PW-pak" firstAttribute="leading" secondItem="MZ9-eH-6bt" secondAttribute="leading" id="K5L-SV-R07"/>
+                                    <constraint firstItem="GpR-PW-pak" firstAttribute="top" secondItem="MZ9-eH-6bt" secondAttribute="top" id="J7e-d0-Z3p"/>
+                                    <constraint firstItem="vZr-N8-Rhf" firstAttribute="leading" secondItem="GpR-PW-pak" secondAttribute="trailing" id="d8c-Gr-Z3r"/>
+                                    <constraint firstItem="vZr-N8-Rhf" firstAttribute="top" secondItem="MZ9-eH-6bt" secondAttribute="top" constant="13" id="D0w-GA-Czy"/>
+                                    <constraint firstItem="n5c-s3-qvW" firstAttribute="leading" secondItem="vZr-N8-Rhf" secondAttribute="trailing" constant="10" id="R47-zB-4Fu"/>
+                                    <constraint firstItem="n5c-s3-qvW" firstAttribute="top" secondItem="MZ9-eH-6bt" secondAttribute="top" constant="1" id="uFU-fy-2Wn"/>
+                                    <constraint firstItem="wtf-nb-R2Q" firstAttribute="leading" secondItem="MZ9-eH-6bt" secondAttribute="leading" id="fJA-Jv-6sH"/>
+                                    <constraint firstItem="wtf-nb-R2Q" firstAttribute="bottom" secondItem="MZ9-eH-6bt" secondAttribute="bottom" id="wdA-Ya-nEt"/>
+                                </constraints>
+                            </view>
+                        </subviews>
+                        <color key="backgroundColor" red="0.8588235294" green="0.8666666667" blue="0.8588235294" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="MZ9-eH-6bt" firstAttribute="centerX" secondItem="Fuw-2Z-Ec7" secondAttribute="centerX" id="Zgd-nG-FfW"/>
+                            <constraint firstItem="MZ9-eH-6bt" firstAttribute="centerY" secondItem="Fuw-2Z-Ec7" secondAttribute="centerY" id="4yd-A6-SjP"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pY4-rh-nQG" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="KOLogo" width="49" height="23"/>
+    </resources>
+</document>

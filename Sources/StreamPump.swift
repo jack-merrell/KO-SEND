@@ -21,17 +21,19 @@ final class StreamPump: @unchecked Sendable {
     private let samples = UnsafeMutablePointer<Float>.allocate(capacity: Int(framesPerRead) * 2)
     // From start until cancellation, the decoder is accessed only on queue.
     private var decoder: TrackDecoder?
+    private let track: LocalTrack
 
     init(stream: PCMStream, track: LocalTrack, sampleRate: Double, position: Double,
          prepared: @escaping @Sendable (Result<Void, Error>) -> Void) {
         self.stream = stream
+        self.track = track
         timer = DispatchSource.makeTimerSource(queue: queue)
         timer.setEventHandler { [weak self] in self?.refill() }
         timer.schedule(deadline: .distantFuture)
         queue.async { [weak self] in
             guard let self, !timer.isCancelled else { return }
             do {
-                let decoder = try TrackDecoder(url: track.url)
+                let decoder = try self.track.makeDecoder()
                 try decoder.prepare(outputRate: sampleRate, position: position)
                 self.decoder = decoder
                 try fill()

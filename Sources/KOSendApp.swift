@@ -5,16 +5,17 @@ import UniformTypeIdentifiers
 @main
 struct KOSendApp: App {
     @State private var player = DeckPlayer()
+    @State private var library = TrackLibrary()
 
     var body: some Scene {
         WindowGroup {
-            DeckScreen(player: player)
+            DeckScreen(player: player, library: library)
                 .preferredColorScheme(.light)
         }
     }
 }
 
-private enum Faceplate {
+enum Faceplate {
     static let headerGray = Color(red: 219 / 255, green: 221 / 255, blue: 219 / 255)
     static let metal = Color(red: 0.784, green: 0.804, blue: 0.816)
     static let rail = Color(red: 0.694, green: 0.729, blue: 0.749)
@@ -32,14 +33,27 @@ private enum Faceplate {
     static func label(_ size: CGFloat = 11, weight: Font.Weight = .medium) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
     }
+
+    static func deckTitle(_ text: String) -> some View {
+        Text(text)
+            .font(label(13, weight: .bold))
+            .textCase(.uppercase)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    static func deckInsets(compact: Bool) -> (top: CGFloat, leading: CGFloat) {
+        compact ? (7, 9) : (11, 12)
+    }
 }
 
 private struct DeckScreen: View {
     @Bindable var player: DeckPlayer
+    let library: TrackLibrary
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var importDeck: DeckPlayer.Deck?
-    @State private var pickingFile = false
+    @State private var browserDeck: UInt32?
+    @State private var relinkingFolder: UUID?
+    @State private var pickingFolder = false
 
     private var keepsScreenAwake: Bool {
         scenePhase == .active && player.decks.contains(where: \.isPlaying)
@@ -62,8 +76,25 @@ private struct DeckScreen: View {
                     layout {
                         ForEach(player.decks, id: \.index) { deck in
                             DeckView(deck: deck, player: player, compact: compact, fillsHeight: landscape, artworkSize: artworkSize) {
-                                importDeck = deck
-                                pickingFile = true
+                                browserDeck = deck.index
+                            }
+                            .accessibilityHidden(browserDeck == deck.index)
+                            .overlay {
+                                if browserDeck == deck.index {
+                                    TrackBrowser(
+                                        library: library, deckNumber: deck.number, compact: compact, played: player.playedTracks,
+                                        loading: deck.isImporting, close: { browserDeck = nil },
+                                        addFolder: { pickFolder() }, relink: { pickFolder(replacing: $0) },
+                                        select: { id in
+                                            Task {
+                                                if await player.loadTrack(id, from: library, on: deck),
+                                                   browserDeck == deck.index {
+                                                    browserDeck = nil
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
                             }
                             .overlay(alignment: .bottom) {
                                 if !landscape && deck.index == 0 {
@@ -88,30 +119,41 @@ private struct DeckScreen: View {
         .background(Faceplate.metal.ignoresSafeArea())
         .foregroundStyle(Faceplate.ink)
         .onAppear { player.start() }
+        .task { await library.refresh() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { player.start() }
+            if phase == .active {
+                player.start()
+                Task { await library.refresh() }
+            }
             if phase == .background { player.enterBackground() }
         }
         .onChange(of: keepsScreenAwake, initial: true) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
-        .fileImporter(
-            isPresented: $pickingFile,
-            allowedContentTypes: LocalTrack.formats.compactMap { UTType(filenameExtension: $0, conformingTo: .audio) }
-        ) { result in
-            defer { importDeck = nil }
-            guard let importDeck else { return }
+        .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
+            let replacement = relinkingFolder
+            relinkingFolder = nil
             switch result {
             case .success(let url):
-                player.importTrack(from: url, on: importDeck)
+                Task { await library.addFolder(url, replacing: replacement) }
             case .failure(let error):
                 player.issue = .init(title: "Couldn't open Files", detail: error.localizedDescription)
             }
         }
+        .onChange(of: library.issue) { _, issue in
+            guard let issue else { return }
+            player.issue = .init(title: "Track Library", detail: issue)
+            library.clearIssue()
+        }
         .alert(item: $player.issue) { issue in
             Alert(title: Text(issue.title), message: Text(issue.detail), dismissButton: .default(Text("OK")))
         }
+    }
+
+    private func pickFolder(replacing id: UUID? = nil) {
+        relinkingFolder = id
+        pickingFolder = true
     }
 
     private var header: some View {
@@ -144,7 +186,21 @@ private struct DeckScreen: View {
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             usbStatus
+            Button {
+                pickFolder()
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 30, height: 26)
+                    .background(Faceplate.key)
+                    .overlay { Rectangle().strokeBorder(Faceplate.ink) }
+                    .frame(minWidth: 38, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Import track folder")
         }
+        .padding(.trailing, 8)
         .background(Faceplate.headerGray, ignoresSafeAreaEdges: [.top, .horizontal])
         .overlay(alignment: .bottom) { rule }
     }
@@ -176,7 +232,6 @@ private struct DeckScreen: View {
         .background(Faceplate.key)
         .overlay { Rectangle().strokeBorder(Faceplate.ink, lineWidth: 1) }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: player.route)
-        .padding(.trailing, 8)
         .accessibilityElement(children: .combine)
     }
 
@@ -242,12 +297,10 @@ private struct DeckView: View {
     }
 
     var body: some View {
+        let insets = Faceplate.deckInsets(compact: compact)
         VStack(spacing: spacing) {
             HStack {
-                Text("Deck \(deck.number)")
-                    .font(Faceplate.label(13, weight: .bold))
-                    .textCase(.uppercase)
-                    .accessibilityAddTraits(.isHeader)
+                Faceplate.deckTitle("Deck \(deck.number)")
                 Spacer(minLength: 4)
                 Text("USB \(deck.usbPair)")
                     .font(Faceplate.label())
@@ -263,8 +316,8 @@ private struct DeckView: View {
                 cueKey
             }
         }
-        .padding(.horizontal, compact ? 9 : 12)
-        .padding(.top, compact ? 7 : 11)
+        .padding(.horizontal, insets.leading)
+        .padding(.top, insets.top)
         .overlay(alignment: .trailing) {
             if fillsHeight && deck.index == 0 {
                 Rectangle()
@@ -418,7 +471,7 @@ private struct DeckView: View {
                 deck.metadata?.artist,
                 deck.track.map { "Duration \(timecode($0.duration))" }
             ].compactMap { $0 }.joined(separator: ", "))
-            .accessibilityHint("Choose an audio file from On My iPhone in Files.")
+            .accessibilityHint("Choose a track from the library.")
 
             GeometryReader { geometry in
                 Waveform(
@@ -540,9 +593,8 @@ private struct DeckView: View {
         let precision = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 1))
         let original = deck.originalBPM?.formatted(precision)
         let current = deck.effectiveBPM?.formatted(precision)
-        let originalLabel = original.map { "\($0) BPM" } ?? (deck.isAnalyzingTempo ? "… BPM" : "— BPM")
-        let originalDescription = original.map { "\($0) BPM, original tempo" }
-            ?? (deck.isAnalyzingTempo ? "Analyzing tempo" : "Tempo unavailable")
+        let originalLabel = original.map { "\($0) BPM" } ?? "— BPM"
+        let originalDescription = original.map { "\($0) BPM, original tempo" } ?? "Tempo unavailable"
         let change = tempoChangeLabel(deck.tempoRatio)
         let adjustedLabel = current ?? change
         let adjustedDescription = current.flatMap { current in original.map { "\(current) BPM, originally \($0) BPM" } }

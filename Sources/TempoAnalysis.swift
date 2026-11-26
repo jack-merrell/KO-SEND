@@ -1,6 +1,6 @@
 import Foundation
 
-struct BeatGrid: Sendable {
+struct BeatGrid: Codable, Sendable {
     let origin: Double
     let interval: Double
 
@@ -21,7 +21,7 @@ struct TrackTempo: Sendable {
 
 extension LocalTrack {
     func analyzeTempo() throws -> TrackTempo? {
-        try TempoAnalysis.estimate(url: url, duration: duration)
+        try TempoAnalysis.estimate(track: self)
     }
 }
 
@@ -32,7 +32,8 @@ private enum TempoAnalysis {
     private static let windowSeconds = 24.0
     private static let lagRange = 30 ... 100 // 200 to 60 BPM at 100 hops per second.
 
-    static func estimate(url: URL, duration: Double) throws -> TrackTempo? {
+    static func estimate(track: LocalTrack) throws -> TrackTempo? {
+        let duration = track.duration
         guard duration >= 6 else { return nil }
         let length = duration < 2 * windowSeconds ? duration : windowSeconds
         let lastStart = duration - length
@@ -42,7 +43,7 @@ private enum TempoAnalysis {
 
         for start in starts {
             try Task.checkCancellation()
-            let envelope = try onsets(url: url, start: start, length: length)
+            let envelope = try onsets(track: track, start: start, length: length)
             guard let correlation = try correlations(envelope) else { continue }
             guard lagRange.contains(where: { correlation[$0] >= 0.25 }) else { continue }
             for lag in scores.indices { scores[lag] += correlation[lag] }
@@ -167,8 +168,8 @@ private enum TempoAnalysis {
         return BeatGrid(origin: origin, interval: interval)
     }
 
-    private static func onsets(url: URL, start: Double, length: Double) throws -> [Float] {
-        let decoder = try TrackDecoder(url: url)
+    private static func onsets(track: LocalTrack, start: Double, length: Double) throws -> [Float] {
+        let decoder = try track.makeDecoder()
         try decoder.prepare(outputRate: sampleRate, position: start)
         let channels = Int(decoder.channels)
         let framesPerRead = 4096
