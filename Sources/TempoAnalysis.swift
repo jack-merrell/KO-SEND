@@ -4,6 +4,8 @@ struct BeatGrid: Sendable {
     let origin: Double
     let interval: Double
 
+    var barStart: Double { origin }
+
     func nearestBeat(to seconds: Double, duration: Double) -> Double {
         let last = floor((duration - origin) / interval)
         guard last >= 0 else { return seconds }

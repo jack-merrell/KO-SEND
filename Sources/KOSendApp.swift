@@ -196,25 +196,31 @@ private struct DeckView: View {
     let artworkSize: CGFloat
     let load: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var isDraggingWaveform = false
     @GestureState private var isDraggingPlatter = false
     @State private var waveformScrub: WaveformScrub?
     @State private var liveSeek: LiveSeek?
     @State private var liveSeekTask: Task<Void, Never>?
     @State private var jogDrag: PlatterJog?
     @State private var jogRotation = 0.0
+    @State private var jogZoomTask: Task<Void, Never>?
     @State private var cueHoldTask: Task<Void, Never>?
     @State private var cueLight = true
 
     private var spacing: CGFloat { compact ? 6 : 8 }
     private var elapsed: Double {
         if let jogDrag { return jogDrag.position }
-        if let waveformScrub { return waveformScrub.position }
+        if let waveformScrub, liveSeek != nil { return waveformScrub.position }
         return deck.position
     }
     private var duration: Double { deck.track?.duration ?? 0 }
     private var secondsRemaining: Double { max(0, duration - elapsed).rounded(.up) }
     private var progress: Double { duration > 0 ? min(1, elapsed / duration) : 0 }
+    private var waveformViewport: ClosedRange<Double> {
+        guard duration > 0 else { return 0 ... 1 }
+        let jogging = jogDrag != nil || jogZoomTask != nil
+        let zoom = waveformScrub?.zoom ?? (jogging ? WaveformScrub.zoomLimit(for: duration) : 1)
+        return WaveformScrub.viewport(around: elapsed, duration: duration, zoom: zoom)
+    }
     private var cueProgress: Double? {
         guard duration > 0, let position = deck.cuePosition else { return nil }
         return position / duration
@@ -273,19 +279,22 @@ private struct DeckView: View {
         .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil)
         .onChange(of: deck.track) {
             cancelLiveSeek()
+            cancelJogZoom()
             jogRotation = 0
         }
-        .onChange(of: isDraggingWaveform) { _, dragging in
-            if !dragging { finishWaveformScrub() }
+        .onChange(of: deck.isQuantized) { _, quantized in
+            if quantized { cancelJogZoom() }
         }
         .onChange(of: player.route) {
             cancelLiveSeek()
+            cancelJogZoom()
         }
         .onChange(of: deck.isCuePreviewing) { _, previewing in
             if !previewing { cancelCueHold() }
         }
         .onDisappear {
             cancelLiveSeek()
+            cancelJogZoom()
             cancelCueHold()
             player.releaseCue(deck)
         }
@@ -296,15 +305,17 @@ private struct DeckView: View {
             enabled: deck.track != nil && player.route.canPlay,
             name: "\(transportLabel) deck \(deck.number)",
             style: KeyStyle(primary: true, playing: deck.isPlaying && !deck.isCuePreviewing),
-            press: {
-                cancelLiveSeek()
-                player.toggle(deck)
-            }
+            press: pressPlay
         ) {
             Label(transportLabel, systemImage: deck.isCuePreviewing ? "play.fill"
                   : deck.isPreparing || deck.isWaitingForBeat ? "xmark"
                   : deck.isPlaying ? "pause.fill" : "play.fill")
         }
+    }
+
+    private func pressPlay() {
+        cancelLiveSeek(keepingWaveform: true)
+        player.toggle(deck)
     }
 
     private var cueKey: some View {
@@ -324,7 +335,7 @@ private struct DeckView: View {
     }
 
     private func beginCueHold() {
-        cancelLiveSeek()
+        cancelLiveSeek(keepingWaveform: true)
         cancelCueHold()
         player.pressCue(deck)
         guard deck.isCuePreviewing else { return }
@@ -411,23 +422,21 @@ private struct DeckView: View {
 
             GeometryReader { geometry in
                 Waveform(
-                    peaks: deck.waveform, progress: progress, cueProgress: cueProgress, loaded: deck.track != nil,
-                    viewport: waveformScrub?.viewport(showing: progress, duration: duration) ?? 0 ... 1
+                    peaks: deck.waveform, progress: progress, cueProgress: cueProgress,
+                    duration: duration, beatGrid: deck.beatGrid,
+                    viewport: waveformViewport
                 )
                     .overlay {
                         if deck.track != nil {
-                            Color.clear.contentShape(Rectangle())
-                                .gesture(waveformGesture(width: geometry.size.width))
-                                .accessibilityElement()
-                                .accessibilityLabel("Seek deck \(deck.number)")
-                                .accessibilityValue("\(timecode(elapsed)) of \(timecode(duration))")
-                                .accessibilityAdjustableAction { direction in
-                                    switch direction {
-                                    case .increment: player.seek(deck, to: elapsed + 5)
-                                    case .decrement: player.seek(deck, to: elapsed - 5)
-                                    @unknown default: break
-                                    }
-                                }
+                            let width = geometry.size.width
+                            WaveformTouchArea(
+                                label: "Seek deck \(deck.number)",
+                                value: "\(timecode(elapsed)) of \(timecode(duration))",
+                                begin: { beginWaveformScrub(at: $0, width: width) },
+                                move: { moveWaveformScrub(to: $0, width: width) },
+                                end: { finishWaveformScrub(at: $0, width: width) },
+                                adjust: { player.seek(deck, to: elapsed + $0) }
+                            )
                         }
                     }
             }
@@ -545,7 +554,7 @@ private struct DeckView: View {
                 duration: duration,
                 beatGrid: deck.isQuantized && jogDrag == nil ? deck.beatGrid : nil,
                 tickRotation: deck.isQuantized && jogDrag == nil ? 0 : jogRotation + (jogDrag?.rotation ?? 0),
-                isSpinning: deck.isPlaying && jogDrag == nil && waveformScrub == nil
+                isSpinning: deck.isPlaying && liveSeek == nil
             )
             Circle().fill(Faceplate.screen).padding(13)
             Circle().strokeBorder(Faceplate.caseLine, lineWidth: 3).padding(12)
@@ -608,7 +617,10 @@ private struct DeckView: View {
             .updating($isDraggingPlatter) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 guard waveformScrub == nil, duration > 0 else { return }
-                if jogDrag == nil { liveSeek = LiveSeek(resumesPlayback: resumesPlaybackAfterSeek) }
+                if jogDrag == nil {
+                    cancelJogZoom()
+                    liveSeek = LiveSeek(resumesPlayback: resumesPlaybackAfterSeek)
+                }
                 var drag = jogDrag ?? PlatterJog(
                     start: value.startLocation, diameter: diameter, position: deck.position
                 )
@@ -633,31 +645,44 @@ private struct DeckView: View {
             return
         }
         finishLiveSeek(at: drag.position)
+        guard !deck.isQuantized else { return }
+        jogZoomTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(1))
+            } catch { return }
+            guard !Task.isCancelled else { return }
+            jogZoomTask = nil
+        }
     }
 
-    private func waveformGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isDraggingWaveform) { _, dragging, _ in dragging = true }
-            .onChanged { value in
-                guard jogDrag == nil, width > 0, duration > 0 else { return }
-                if waveformScrub == nil { liveSeek = LiveSeek(resumesPlayback: resumesPlaybackAfterSeek) }
-                var scrub = waveformScrub ?? WaveformScrub(
-                    x: value.startLocation.x, time: value.time, width: width, duration: duration
-                )
-                scrub.move(to: value.location.x, at: value.time, width: width, duration: duration)
-                waveformScrub = scrub
-                updateLiveSeek()
-            }
-            .onEnded { value in
-                guard width > 0, duration > 0, var scrub = waveformScrub else { return }
-                scrub.move(to: value.location.x, at: value.time, width: width, duration: duration)
-                waveformScrub = scrub
-                finishWaveformScrub()
-            }
+    private func cancelJogZoom() {
+        jogZoomTask?.cancel()
+        jogZoomTask = nil
     }
 
-    private func finishWaveformScrub() {
-        guard let scrub = waveformScrub else { return }
+    private func beginWaveformScrub(at point: CGPoint, width: CGFloat) {
+        guard jogDrag == nil, width > 0, duration > 0 else { return }
+        cancelJogZoom()
+        liveSeek = LiveSeek(resumesPlayback: resumesPlaybackAfterSeek)
+        waveformScrub = WaveformScrub(start: point, width: width, duration: duration)
+        updateLiveSeek()
+    }
+
+    private func moveWaveformScrub(to point: CGPoint, width: CGFloat) {
+        guard width > 0, duration > 0, var scrub = waveformScrub else { return }
+        let position = liveSeek == nil ? deck.position : scrub.position
+        scrub.move(to: point, from: position, width: width, duration: duration)
+        waveformScrub = scrub
+        if liveSeek == nil {
+            guard scrub.position != position else { return }
+            liveSeek = LiveSeek(resumesPlayback: resumesPlaybackAfterSeek)
+        }
+        updateLiveSeek()
+    }
+
+    private func finishWaveformScrub(at point: CGPoint?, width: CGFloat) {
+        guard width > 0, duration > 0, var scrub = waveformScrub else { return }
+        if let point { scrub.move(to: point, from: scrub.position, width: width, duration: duration) }
         finishLiveSeek(at: deck.seekPosition(to: scrub.position, duration: duration))
     }
 
@@ -698,11 +723,11 @@ private struct DeckView: View {
         player.scrub(deck, to: position, resumesPlayback: seek.resumesPlayback)
     }
 
-    private func cancelLiveSeek() {
+    private func cancelLiveSeek(keepingWaveform: Bool = false) {
         liveSeekTask?.cancel()
         liveSeekTask = nil
         liveSeek = nil
-        waveformScrub = nil
+        if !keepingWaveform { waveformScrub = nil }
         jogDrag = nil
     }
 }
@@ -714,39 +739,33 @@ private struct LiveSeek {
 }
 
 private struct WaveformScrub {
+    private let startY: CGFloat
     private var lastX: CGFloat
-    private var lastTime: Date
-    private var fingerFraction: Double
-    private var zoom = 1.0
+    private(set) var zoom = 1.0
     private(set) var position: Double
 
-    init(x: CGFloat, time: Date, width: CGFloat, duration: Double) {
-        lastX = x
-        lastTime = time
-        fingerFraction = min(1, max(0, x / width))
-        position = fingerFraction * duration
+    init(start: CGPoint, width: CGFloat, duration: Double) {
+        startY = start.y
+        lastX = min(width, max(0, start.x))
+        position = lastX / width * duration
     }
 
-    mutating func move(to x: CGFloat, at time: Date, width: CGFloat, duration: Double) {
-        let distance = x - lastX
-        guard distance != 0 else { return }
-        let elapsed = max(1 / 120.0, time.timeIntervalSince(lastTime))
-        let speed = abs(distance) / elapsed
-        let maxZoom = min(24, max(1, duration / 2))
-        // Slow strokes gradually narrow the view. Fast strokes cover more of the track per point.
-        let precision = min(1, max(0, (600 - speed) / 540))
-        let targetZoom = pow(maxZoom, precision)
-        zoom += (targetZoom - zoom) * (1 - exp(-elapsed / 0.12))
-        position = min(duration, max(0, position + distance / width * duration / zoom))
-        fingerFraction = min(1, max(0, x / width))
+    mutating func move(to point: CGPoint, from startPosition: Double, width: CGFloat, duration: Double) {
+        // Ignore small vertical drift. Moving farther down gives progressively finer control.
+        let precision = min(1, max(0, (point.y - startY - 12) / 68))
+        zoom = pow(Self.zoomLimit(for: duration), precision)
+        let x = min(width, max(0, point.x))
+        position = min(duration, max(0, startPosition + (x - lastX) / width * duration / zoom))
         lastX = x
-        lastTime = time
     }
 
-    func viewport(showing progress: Double, duration: Double) -> ClosedRange<Double> {
+    static func zoomLimit(for duration: Double) -> Double {
+        min(24, max(1, duration / 2))
+    }
+
+    static func viewport(around position: Double, duration: Double, zoom: Double) -> ClosedRange<Double> {
         let span = 1 / zoom
-        let anchor = min(progress, max(progress - span, position / duration - fingerFraction * span))
-        let start = min(1 - span, max(0, anchor))
+        let start = min(1 - span, max(0, position / duration - span / 2))
         return start ... min(1, start + span)
     }
 }
@@ -795,7 +814,7 @@ private struct PlatterRing: View {
         guard duration > 0 else { return 0 }
         if reduceMotion { return 360 * elapsed / duration }
         guard let beatGrid else { return 360 * elapsed / PlatterJog.secondsPerTurn }
-        return 90 * (elapsed - beatGrid.origin) / beatGrid.interval
+        return 90 * (elapsed - beatGrid.barStart) / beatGrid.interval
     }
 
     var body: some View {
@@ -912,18 +931,21 @@ private struct Waveform: View {
     let peaks: [Float]
     let progress: Double
     let cueProgress: Double?
-    let loaded: Bool
+    let duration: Double
+    let beatGrid: BeatGrid?
     let viewport: ClosedRange<Double>
 
     var body: some View {
         Canvas { context, size in
-            let mid = size.height / 2
+            let ruler = beatRuler(in: size)
+            let waveformHeight = size.height - (ruler == nil ? 0 : 10)
+            let mid = waveformHeight / 2
             var grid = Path()
             for x in stride(from: 0.5, to: size.width, by: 12) {
                 grid.move(to: CGPoint(x: x, y: 0))
-                grid.addLine(to: CGPoint(x: x, y: size.height))
+                grid.addLine(to: CGPoint(x: x, y: waveformHeight))
             }
-            for y in stride(from: mid.truncatingRemainder(dividingBy: 7), to: size.height, by: 7) {
+            for y in stride(from: mid.truncatingRemainder(dividingBy: 7), to: waveformHeight, by: 7) {
                 grid.move(to: CGPoint(x: 0, y: y))
                 grid.addLine(to: CGPoint(x: size.width, y: y))
             }
@@ -933,26 +955,38 @@ private struct Waveform: View {
             let span = viewport.upperBound - start
             // Use the middle of each overview bar so isolated transients don't fill the whole display.
             let detail = min(1, (1 - span) * 2)
+            let peakCount = Double(peaks.count)
+            let overviewHeight = mid - 2
+            let detailHeight = mid * 0.60
             let barCount = min(144, max(1, Int(size.width / 2.3)))
             let step = size.width / CGFloat(barCount)
             for index in 0 ..< (peaks.isEmpty ? 0 : barCount) {
                 let from = start + Double(index) / Double(barCount) * span
                 let to = start + Double(index + 1) / Double(barCount) * span
-                let peakCount = Double(peaks.count)
                 let center = min(peaks.count - 1, Int((from + to) / 2 * peakCount))
-                var peak = peaks[center]
+                let overviewAmplitude = CGFloat(peaks[center]) * overviewHeight
+                var amplitude = overviewAmplitude
                 if detail > 0 {
                     let lower = min(peaks.count - 1, Int(from * peakCount))
                     let upper = min(peaks.count, max(lower + 1, Int((to * peakCount).rounded(.up))))
-                    let localPeak = peaks[lower ..< upper].max() ?? peak
-                    peak += Float(detail) * (localPeak - peak)
+                    let energy = peaks[lower ..< upper].reduce(Float.zero) { $0 + $1 * $1 } / Float(upper - lower)
+                    let detailAmplitude = CGFloat(energy.squareRoot()) * detailHeight
+                    amplitude += detail * (detailAmplitude - overviewAmplitude)
                 }
                 let x = CGFloat(index) * step
-                let amplitude = max(1, CGFloat(peak) * (mid - 2))
+                amplitude = max(1, amplitude)
                 let bar = CGRect(x: x, y: mid - amplitude, width: max(0.5, step - 0.75), height: amplitude * 2)
                 context.fill(Path(bar), with: .color(from < progress ? Faceplate.tealBright : Faceplate.teal))
             }
-            if loaded && viewport.contains(progress) {
+            if let ruler {
+                var divider = Path()
+                divider.move(to: CGPoint(x: 0, y: waveformHeight))
+                divider.addLine(to: CGPoint(x: size.width, y: waveformHeight))
+                context.stroke(divider, with: .color(Faceplate.screenMuted.opacity(0.35)), lineWidth: 0.5)
+                context.stroke(ruler.beats, with: .color(Faceplate.screenMuted.opacity(0.68)), lineWidth: 1)
+                context.stroke(ruler.bars, with: .color(Faceplate.screenInk), lineWidth: 1.5)
+            }
+            if duration > 0 && viewport.contains(progress) {
                 let playedTo = (progress - start) / span * max(0, size.width - 1)
                 context.fill(Path(CGRect(x: playedTo, y: 0, width: 1, height: size.height)), with: .color(Faceplate.orange))
             }
@@ -967,6 +1001,39 @@ private struct Waveform: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private func beatRuler(in size: CGSize) -> (beats: Path, bars: Path)? {
+        guard let beatGrid, beatGrid.interval > 0, duration > 0,
+              viewport != 0 ... 1 else { return nil }
+        let start = viewport.lowerBound * duration
+        let visibleSeconds = (viewport.upperBound - viewport.lowerBound) * duration
+        guard visibleSeconds > 0 else { return nil }
+        let width = max(0, size.width - 1)
+        let beatSpacing = width * beatGrid.interval / visibleSeconds
+        let beatsPerBar = 4
+        guard beatSpacing * Double(beatsPerBar) >= 5 else { return nil }
+
+        let barBeat = Int(((beatGrid.barStart - beatGrid.origin) / beatGrid.interval).rounded())
+        let firstBeat = max(0, Int(ceil((start - beatGrid.origin) / beatGrid.interval)))
+        let lastBeat = Int(floor((start + visibleSeconds - beatGrid.origin) / beatGrid.interval))
+        let step = beatSpacing >= 5 ? 1 : beatsPerBar
+        let offset = ((barBeat - firstBeat) % step + step) % step
+        var beats = Path()
+        var bars = Path()
+        let bottom = size.height - 1
+        for index in stride(from: firstBeat + offset, through: lastBeat, by: step) {
+            let beatTime = beatGrid.origin + Double(index) * beatGrid.interval
+            let x = (beatTime - start) / visibleSeconds * width
+            if (index - barBeat).isMultiple(of: beatsPerBar) {
+                bars.move(to: CGPoint(x: x, y: bottom - 7))
+                bars.addLine(to: CGPoint(x: x, y: bottom))
+            } else {
+                beats.move(to: CGPoint(x: x, y: bottom - 3))
+                beats.addLine(to: CGPoint(x: x, y: bottom))
+            }
+        }
+        return (beats, bars)
     }
 }
 
@@ -1131,6 +1198,62 @@ private struct TransportKey<Label: View>: View {
     }
 }
 
+private struct WaveformTouchArea: UIViewRepresentable {
+    let label: String
+    let value: String
+    let begin: (CGPoint) -> Void
+    let move: (CGPoint) -> Void
+    let end: (CGPoint?) -> Void
+    let adjust: (Double) -> Void
+
+    func makeUIView(context: Context) -> WaveformControl {
+        let control = WaveformControl()
+        control.isExclusiveTouch = false
+        control.isAccessibilityElement = true
+        control.accessibilityTraits = .adjustable
+        return control
+    }
+
+    func updateUIView(_ control: WaveformControl, context: Context) {
+        control.accessibilityLabel = label
+        control.accessibilityValue = value
+        control.begin = begin
+        control.move = move
+        control.end = end
+        control.adjust = adjust
+    }
+
+    final class WaveformControl: UIControl {
+        var begin: ((CGPoint) -> Void)?
+        var move: ((CGPoint) -> Void)?
+        var end: ((CGPoint?) -> Void)?
+        var adjust: ((Double) -> Void)?
+
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            begin?(touch.location(in: self))
+            return true
+        }
+
+        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            move?(touch.location(in: self))
+            return true
+        }
+
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            end?(touch?.location(in: self))
+            super.endTracking(touch, with: event)
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            end?(nil)
+            super.cancelTracking(with: event)
+        }
+
+        override func accessibilityIncrement() { adjust?(5) }
+        override func accessibilityDecrement() { adjust?(-5) }
+    }
+}
+
 private struct TransportTouchArea: UIViewRepresentable {
     let enabled: Bool
     let label: String
@@ -1140,6 +1263,7 @@ private struct TransportTouchArea: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TransportControl {
         let control = TransportControl()
+        control.isExclusiveTouch = false
         control.isAccessibilityElement = true
         return control
     }

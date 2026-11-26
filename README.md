@@ -20,9 +20,11 @@ Tap **Master** on the reference deck. Pressing **Play** on the other deck automa
 
 The fader to the right of each platter adjusts tempo by up to 8% in either direction. The original BPM appears above the countdown, and the adjusted BPM appears in orange below it. Double-tap or hold either BPM readout to reset. A manual adjustment on a following deck takes it out of sync until you tap **Sync** again. Decks following the master track changes to its fader.
 
-The **Q/J** switch defaults to **Q** when the app finds a stable beat grid and **J** otherwise. **Q** snaps pausing and waveform scrubbing to the nearest detected beat. In **J**, drag clockwise or counterclockwise around the platter to move the playhead forwards or backwards as you turn.
+The **Q/J** switch defaults to **Q** when the app finds a stable beat grid and **J** otherwise. **Q** snaps pausing and waveform scrubbing to the nearest detected beat. In **J**, drag clockwise or counterclockwise around the platter to move the playhead forwards or backwards as you turn. The waveform zooms in while you jog and returns to the overview one second after you release the platter.
 
-The playhead follows your finger as you drag the waveform. Drag slowly to zoom in for finer control, or drag faster to zoom out and cover more of the track. Releasing restores the full waveform and snaps to the nearest beat when **Q** is on.
+Drag across the waveform to seek. For finer control, slide your finger down while holding the waveform, then move left or right. Moving back up restores the overview. Releasing also restores the overview and snaps to the nearest beat when **Q** is on.
+
+When zoomed in with a detected beat grid, the ruler below the waveform shows shorter beat marks and taller bar starts in 4/4. While paused, line up a bar start with the orange playhead and tap **Cue** with your other finger to set it. **Cue** and **Play/Pause** keep the zoom until you lift your scrubbing finger.
 
 ## Hardware check
 
