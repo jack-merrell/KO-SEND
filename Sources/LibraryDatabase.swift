@@ -9,7 +9,7 @@ actor LibraryDatabase {
         self.directory = directory
     }
 
-    func snapshot() throws -> (folders: [LibraryFolder], rows: [LibraryRow]) {
+    func snapshot() throws -> (folders: [LibraryFolder], rows: [LibraryRow], manualOrder: [UUID]) {
         let db = try database()
         var folders: [LibraryFolder] = []
         var rows: [LibraryRow] = []
@@ -26,7 +26,18 @@ actor LibraryDatabase {
                 : try decoder.decode(LibraryAnalysis.self, from: Self.data($0, 1))
             rows.append(LibraryRow(track: track, analysis: analysis))
         }
-        return (folders, rows)
+        var manualOrder: [UUID] = []
+        try db.run("SELECT payload FROM manual_order WHERE id = 1") {
+            manualOrder = try decoder.decode([UUID].self, from: Self.data($0, 0))
+        }
+        return (folders, rows, manualOrder)
+    }
+
+    func saveManualOrder(_ order: [UUID]) throws {
+        try database().run("""
+            INSERT INTO manual_order(id, payload) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET payload = excluded.payload
+            """, [.blob(try JSONEncoder().encode(order))])
     }
 
     func save(_ folder: LibraryFolder) throws {
@@ -103,6 +114,7 @@ actor LibraryDatabase {
         try db.run("PRAGMA journal_mode = WAL")
         try db.run("CREATE TABLE IF NOT EXISTS folders(id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
         try db.run("CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY, revision TEXT NOT NULL, payload BLOB NOT NULL)")
+        try db.run("CREATE TABLE IF NOT EXISTS manual_order(id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
         try db.run("""
             CREATE TABLE IF NOT EXISTS analysis(
                 id TEXT PRIMARY KEY, revision TEXT NOT NULL, version INTEGER NOT NULL,

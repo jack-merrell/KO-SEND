@@ -1,3 +1,5 @@
+import AVFAudio
+import Combine
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -44,82 +46,135 @@ enum Faceplate {
     static func deckInsets(compact: Bool) -> (top: CGFloat, leading: CGFloat) {
         compact ? (7, 9) : (11, 12)
     }
+
+    static let trackInfoTopInset: CGFloat = 6
+    static let trackInfoBottomInset: CGFloat = 2
 }
 
 private struct DeckScreen: View {
+    private enum Page { case settings, library, memos }
+    private enum FolderRequest { case library(replacing: UUID?), recording }
+
     @Bindable var player: DeckPlayer
     let library: TrackLibrary
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var interfaceOrientation: UIInterfaceOrientation = .unknown
+    @State private var page: Page?
+    @State private var memos = MemoRecorder()
+    @State private var samplerReturnsToLibrary = false
+    @State private var samplerLibrarySample: URL?
+    @State private var settingsShowsSampler = false
+    @State private var confirmMemoExit = false
     @State private var browserDeck: UInt32?
-    @State private var relinkingFolder: UUID?
+    @State private var folderRequest: FolderRequest = .library(replacing: nil)
     @State private var pickingFolder = false
 
     private var keepsScreenAwake: Bool {
-        scenePhase == .active && player.decks.contains(where: \.isPlaying)
+        scenePhase == .active &&
+            (player.preventSleepEnabled || player.decks.contains { $0.isPlaying || $0.isAdvancing })
     }
 
     var body: some View {
         GeometryReader { geometry in
             let landscape = geometry.size.width > geometry.size.height
             let compact = landscape && geometry.size.height < 400
-            // Use some of the bottom inset while leaving clearance above the Home indicator.
-            let extraHeight = landscape ? min(8, geometry.safeAreaInsets.bottom / 2) : 0
-            let panelHeight = geometry.size.height + extraHeight
-            let artworkSize = landscape ? min(46, max(34, panelHeight - 339)) : 46
-            ScrollView {
-                VStack(spacing: 0) {
-                    header
+            let safeInsets = geometry.safeAreaInsets
+            let balancedSideInset = max(safeInsets.leading, safeInsets.trailing)
+            let panelHeight = geometry.size.height + (landscape && !player.samplePads.visible ? safeInsets.bottom : 0)
+            let artworkSize = landscape ? min(52, max(40, panelHeight - 333)) : 52
+            let deckInsets = Faceplate.deckInsets(compact: compact)
+            let outerInset = landscape ? deckInsets.leading - 6 : deckInsets.leading
+            let sidebar = landscape && player.navigationStyle == .sidebar
+                ? PlayerSidebar.Side(interfaceOrientation: interfaceOrientation) : nil
+            let margins = EdgeInsets(
+                top: 0,
+                leading: outerInset + (landscape ? balancedSideInset - safeInsets.leading : 0),
+                bottom: 0,
+                trailing: outerInset + (landscape ? balancedSideInset - safeInsets.trailing : 0)
+            )
+            let sidebarInset = max(0, PlayerSidebar.width - balancedSideInset)
+            let deckMargins = EdgeInsets(
+                top: 0, leading: margins.leading + (sidebar == nil ? 0 : sidebarInset),
+                bottom: 0, trailing: margins.trailing + (sidebar == nil ? 0 : sidebarInset)
+            )
 
-                    let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: 0))
-                        : AnyLayout(VStackLayout(spacing: 0))
-                    layout {
-                        ForEach(player.decks, id: \.index) { deck in
-                            DeckView(deck: deck, player: player, compact: compact, fillsHeight: landscape, artworkSize: artworkSize) {
-                                browserDeck = deck.index
-                            }
-                            .accessibilityHidden(browserDeck == deck.index)
-                            .overlay {
-                                if browserDeck == deck.index {
-                                    TrackBrowser(
-                                        library: library, deckNumber: deck.number, compact: compact, played: player.playedTracks,
-                                        loading: deck.isImporting, close: { browserDeck = nil },
-                                        addFolder: { pickFolder() }, relink: { pickFolder(replacing: $0) },
-                                        select: { id in
-                                            Task {
-                                                if await player.loadTrack(id, from: library, on: deck),
-                                                   browserDeck == deck.index {
-                                                    browserDeck = nil
-                                                }
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                            .overlay(alignment: .bottom) {
-                                if !landscape && deck.index == 0 {
-                                    Rectangle()
-                                        .fill(Faceplate.ink)
-                                        .frame(height: 1)
-                                        .allowsHitTesting(false)
-                                }
+            ZStack {
+                decks(landscape: landscape, compact: compact, panelHeight: panelHeight,
+                      artworkSize: artworkSize, margins: deckMargins, sidebar: sidebar)
+                    .allowsHitTesting(page == nil)
+                    .accessibilityHidden(page != nil)
+
+                if page == .library {
+                    TrackBrowser(
+                        library: library, player: player, deckNumber: nil, compact: false, headerMargins: margins,
+                        loading: false, close: { page = .settings },
+                        emptyAction: { pickFolder() }, relink: { pickFolder(replacing: $0) }, select: nil,
+                        openSampler: { showSampler(fromLibrary: true) }, assignSample: { showSampler(fromLibrary: true, sample: $0) }
+                    )
+                } else if page == .memos {
+                    VStack(spacing: 0) {
+                        if sidebar == nil {
+                            PlayerHeader(player: player, margins: margins, actionTitle: "Back", actionLabel: "Back from Sampler",
+                                         showsRecord: true, action: leaveMemos)
+                        }
+                        MemoScreen(recorder: memos, player: player, librarySample: $samplerLibrarySample,
+                                   confirmExit: $confirmMemoExit, sampleSaved: { _ in
+                                       Task { await registerSampleFolder() }
+                                   }, close: returnFromSampler)
+                        .padding(sidebar == nil ? margins : deckMargins)
+                    }
+                    .background(Faceplate.metal.ignoresSafeArea())
+                    .accessibilityAction(.escape, leaveMemos)
+
+                } else if page == .settings {
+                    VStack(spacing: 0) {
+                        if sidebar == nil {
+                            PlayerHeader(player: player, margins: margins, actionTitle: "Close", actionLabel: "Close settings", showsRecord: true) {
+                                page = nil
                             }
                         }
+                        SettingsView(
+                            player: player, importTracks: { pickFolder() },
+                            viewLibrary: { page = .library }, pickRecordingFolder: {
+                                folderRequest = .recording
+                                pickingFolder = true
+                            },
+                            openSampler: { showSampler(fromLibrary: false) }, showSampler: settingsShowsSampler
+                        )
+                        .padding(sidebar == nil ? EdgeInsets() : deckMargins)
                     }
+                    .background(Faceplate.metal.ignoresSafeArea())
+                    .accessibilityAction(.escape) { page = nil }
                 }
-                .frame(
-                    maxWidth: .infinity,
-                    minHeight: landscape ? panelHeight : nil,
-                    alignment: .top
-                )
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .ignoresSafeArea(.container, edges: landscape ? .bottom : [])
+            .overlay {
+                if let sidebar, page != .library {
+                    sidebarNavigation(side: sidebar, bottomInset: safeInsets.bottom,
+                                      deckGap: deckInsets.top)
+                }
+            }
+        }
+        .background {
+            if player.navigationStyle == .sidebar {
+                SceneOrientationReader(orientation: $interfaceOrientation)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .background(Faceplate.metal.ignoresSafeArea())
         .foregroundStyle(Faceplate.ink)
         .onAppear { player.start() }
-        .task { await library.refresh() }
+        .task {
+            if FileManager.default.fileExists(atPath: SampleFiles.folder.path) {
+                await registerSampleFolder()
+            } else {
+                await library.refresh()
+            }
+        }
+        .onChange(of: player.showsTwoDecks) { _, showsTwo in
+            if !showsTwo && browserDeck == 1 { browserDeck = nil }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 player.start()
@@ -130,20 +185,31 @@ private struct DeckScreen: View {
         .onChange(of: keepsScreenAwake, initial: true) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
-            let replacement = relinkingFolder
-            relinkingFolder = nil
-            switch result {
-            case .success(let url):
-                Task { await library.addFolder(url, replacing: replacement) }
-            case .failure(let error):
-                player.issue = .init(title: "Couldn't open Files", detail: error.localizedDescription)
+            do {
+                let url = try result.get()
+                switch folderRequest {
+                case .library(let replacement):
+                    Task { await library.addFolder(url, replacing: replacement) }
+                case .recording:
+                    try player.recorder.setFolder(url)
+                }
+            } catch {
+                player.issue = .init(title: "Couldn't open folder", detail: error.localizedDescription)
             }
+        }
+        .onChange(of: player.recorder.result) { _, result in
+            guard let result, !result.hasPrefix("Saved in ") else { return }
+            if page == .memos { memos.message = result }
+            else { player.issue = .init(title: "Recording", detail: result) }
         }
         .onChange(of: library.issue) { _, issue in
             guard let issue else { return }
-            player.issue = .init(title: "Track Library", detail: issue)
+            if page == .memos { memos.message = issue }
+            else { player.issue = .init(title: "Track Library", detail: issue) }
             library.clearIssue()
         }
         .alert(item: $player.issue) { issue in
@@ -151,99 +217,555 @@ private struct DeckScreen: View {
         }
     }
 
+    private func showSampler(fromLibrary: Bool, sample: URL? = nil) {
+        samplerReturnsToLibrary = fromLibrary
+        samplerLibrarySample = sample
+        page = .memos
+    }
+
+    private func registerSampleFolder() async {
+        if library.folders.contains(where: {
+            URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().standardizedFileURL.path ==
+                SampleFiles.folder.resolvingSymlinksInPath().standardizedFileURL.path
+        }) {
+            await library.refresh()
+        } else {
+            await library.addFolder(SampleFiles.folder)
+        }
+    }
+
+    private func leaveMemos() {
+        guard !memos.exportingSample else { return }
+        if memos.state == .armed {
+            Task { await memos.finish(on: player, discard: true); returnFromSampler() }
+        } else if memos.hasDraft {
+            confirmMemoExit = true
+        } else if memos.state == .idle {
+            memos.stopPlayback(on: player)
+            returnFromSampler()
+        }
+    }
+
+    private func returnFromSampler() {
+        confirmMemoExit = false
+        samplerLibrarySample = nil
+        settingsShowsSampler = true
+        page = samplerReturnsToLibrary ? .library : .settings
+    }
+
+    private func sidebarNavigation(side: PlayerSidebar.Side, bottomInset: CGFloat, deckGap: CGFloat) -> some View {
+        GeometryReader { chrome in
+            let railAlignment = side.alignment(in: layoutDirection)
+            let actionAlignment: Alignment = railAlignment == .topLeading ? .bottomTrailing : .bottomLeading
+            let recordAlignment: Alignment = railAlignment == .topLeading ? .topTrailing : .topLeading
+            let controlInset = max(PlayerSidebar.cornerInset, deckGap + bottomInset)
+            let controlOffset = -side.tappableBadgeOffset
+            let badgeShift = -side.badgeShift
+            let showingSettings = page == .settings
+            let showingMemos = page == .memos
+            PlayerSidebar(player: player, side: side, bottomInset: bottomInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: railAlignment)
+                .overlay(alignment: actionAlignment) {
+                    PlayerNavigationButton(title: showingMemos ? "Back" : (showingSettings ? "Close" : "Settings"),
+                                           label: showingMemos ? "Back from Sampler" : (showingSettings ? "Close settings" : "Settings"),
+                                           rotation: .degrees(side.rotation.degrees + 180), badgeShift: badgeShift) {
+                        if showingMemos {
+                            leaveMemos()
+                        } else {
+                            settingsShowsSampler = false
+                            page = showingSettings ? nil : .settings
+                        }
+                    }
+                    .frame(width: PlayerSidebar.width)
+                    .offset(x: controlOffset)
+                    .padding(.bottom, controlInset)
+                }
+                .overlay(alignment: recordAlignment) {
+                    if player.recorder.enabled {
+                        RecordButton(player: player, rotation: .degrees(side.rotation.degrees + 180), badgeShift: badgeShift)
+                            .frame(width: PlayerSidebar.width)
+                            .offset(x: controlOffset)
+                            .padding(.top, controlInset)
+                    }
+                }
+                .frame(width: chrome.size.width, height: chrome.size.height)
+        }
+        .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+    }
+
+    private func decks(landscape: Bool, compact: Bool, panelHeight: CGFloat, artworkSize: CGFloat, margins: EdgeInsets,
+                       sidebar: PlayerSidebar.Side?) -> some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                if sidebar == nil {
+                    PlayerHeader(player: player, margins: margins, actionTitle: "Settings", actionLabel: "Settings", showsRecord: true) {
+                        settingsShowsSampler = false
+                        page = .settings
+                    }
+                }
+
+                let deckGap = Faceplate.deckInsets(compact: compact).top
+                let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: deckGap))
+                    : AnyLayout(VStackLayout(spacing: 0))
+                layout {
+                    ForEach(player.visibleDecks, id: \.index) { deck in
+                        DeckView(
+                            deck: deck, player: player, compact: compact, fillsHeight: landscape, artworkSize: artworkSize
+                        ) {
+                            browserDeck = deck.index
+                        }
+                        .accessibilityHidden(browserDeck == deck.index)
+                        .overlay {
+                            if browserDeck == deck.index {
+                                TrackBrowser(
+                                    library: library, player: player, deckNumber: deck.number, compact: compact,
+                                    loading: deck.isImporting, close: { browserDeck = nil },
+                                    emptyAction: { page = .settings }, relink: { pickFolder(replacing: $0) },
+                                    select: { id in
+                                        Task {
+                                            if await player.loadTrack(id, from: library, on: deck),
+                                               browserDeck == deck.index {
+                                                browserDeck = nil
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if !landscape && player.showsTwoDecks && deck.index == 0 {
+                                Rectangle()
+                                    .fill(Faceplate.ink)
+                                    .frame(height: 1)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    }
+                }
+                .padding(margins)
+                if player.samplePads.visible {
+                    SamplePadStrip(player: player)
+                        .padding(margins)
+                        .padding(.bottom, deckGap)
+                }
+            }
+            .frame(
+                maxWidth: .infinity,
+                minHeight: landscape ? panelHeight : nil,
+                maxHeight: landscape ? panelHeight : nil,
+                alignment: .top
+            )
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .ignoresSafeArea(.container, edges: landscape && !player.samplePads.visible ? .bottom : [])
+    }
+
     private func pickFolder(replacing id: UUID? = nil) {
-        relinkingFolder = id
+        folderRequest = .library(replacing: id)
         pickingFolder = true
     }
+}
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .top, spacing: 0) {
-                    Image("KOLogo")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 49, height: 23)
-                    Rectangle()
-                        .frame(width: 18, height: 2)
-                        .padding(.top, 8)
-                    Text("SEND")
-                        .font(.system(size: 16, weight: .light))
-                        .padding(.leading, 7)
-                }
-                .foregroundStyle(.black)
-                .padding(.top, 3)
-
-                Text(verbatim: "ファイルプレーヤー")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Faceplate.orange)
-            }
-            .fixedSize()
-            .padding(.leading, 10)
-            .padding(.vertical, 10)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("K.O. Send, file player")
-            .accessibilityAddTraits(.isHeader)
+struct PlayerHeader: View {
+    let player: DeckPlayer
+    let margins: EdgeInsets
+    let actionTitle: String
+    let actionLabel: String
+    var showsRecord = false
+    let action: () -> Void
+    var body: some View {
+        HStack(spacing: 7) {
+            PlayerBrand().padding(.vertical, 10)
+            if showsRecord, player.recorder.enabled { RecordButton(player: player) }
             Spacer(minLength: 0)
-            usbStatus
-            Button {
-                pickFolder()
-            } label: {
-                Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 30, height: 26)
-                    .background(Faceplate.key)
-                    .overlay { Rectangle().strokeBorder(Faceplate.ink) }
-                    .frame(minWidth: 38, minHeight: 44)
-                    .contentShape(Rectangle())
+            if player.route.label != nil {
+                PlayerOutputStatus(player: player)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Import track folder")
+            PlayerNavigationButton(title: actionTitle, label: actionLabel, action: action)
         }
-        .padding(.trailing, 8)
+        .padding(margins)
         .background(Faceplate.headerGray, ignoresSafeAreaEdges: [.top, .horizontal])
-        .overlay(alignment: .bottom) { rule }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Faceplate.ink)
+                .frame(height: 1)
+                .ignoresSafeArea(.container, edges: .horizontal)
+        }
+    }
+}
+
+private struct PlayerBrand: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .top, spacing: 0) {
+                Image("KOLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 49, height: 23)
+                Rectangle()
+                    .frame(width: 18, height: 2)
+                    .padding(.top, 8)
+                Text("SEND")
+                    .font(.system(size: 16, weight: .light))
+                    .padding(.leading, 7)
+            }
+            .foregroundStyle(.black)
+            .padding(.top, 3)
+
+            Text(verbatim: "ファイルプレーヤー")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Faceplate.orange)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("K.O. Send, file player")
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct PlayerNavigationButton: View {
+    let title: String
+    let label: String
+    var rotation: Angle? = nil
+    var badgeShift: CGFloat = 0
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let rotation {
+                    SidebarBadge(rotation: rotation) { badge }
+                        .offset(x: badgeShift)
+                } else {
+                    badge
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44, alignment: rotation == nil ? .trailing : .center)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
-    private var usbStatus: some View {
-        let fontSize: CGFloat = 10
-        let status = player.route.label.uppercased()
+    private var badge: some View {
+        Text(title)
+            .modifier(PlayerBadgeStyle(weight: .semibold))
+    }
+}
+
+private struct RecordButton: View {
+    let player: DeckPlayer
+    var rotation: Angle? = nil
+    var badgeShift: CGFloat = 0
+
+    private var recorder: SidekickRecorder { player.recorder }
+
+    var body: some View {
+        Button(action: player.toggleRecording) {
+            Group {
+                if let rotation {
+                    SidebarBadge(rotation: rotation) { badge }
+                        .offset(x: badgeShift)
+                } else {
+                    badge
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(recorder.saving || (!recorder.ready && recorder.startedAt == nil))
+        .opacity(recorder.ready || recorder.busy ? 1 : 0.55)
+        .accessibilityLabel(recorder.startedAt != nil ? "Stop recording" : "Record")
+        .accessibilityHint(recorder.status)
+    }
+
+    private var badge: some View {
+        HStack(spacing: PlayerBadgeStyle.itemSpacing) {
+            Circle()
+                .fill(Color(red: 0.78, green: 0.12, blue: 0.17))
+                .frame(width: 6, height: 6)
+            if let started = recorder.startedAt {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let elapsed = Int(max(0, ProcessInfo.processInfo.systemUptime - started))
+                    let time = Duration.seconds(elapsed).formatted(.time(pattern: elapsed >= 3600 ? .hourMinuteSecond : .minuteSecond))
+                    Text("Stop \(time)")
+                }
+            } else {
+                Text(recorder.saving ? "Saving" : "Record")
+            }
+        }
+        .modifier(PlayerBadgeStyle())
+    }
+}
+
+private struct PlayerBadgeStyle: ViewModifier {
+    static let fontSize: CGFloat = 10
+    static let height: CGFloat = 26
+    static let itemSpacing: CGFloat = 6
+    var weight: Font.Weight = .medium
+
+    func body(content: Content) -> some View {
+        content
+            .font(Faceplate.label(Self.fontSize, weight: weight))
+            .textCase(.uppercase)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .frame(height: Self.height)
+            .background { Rectangle().fill(Faceplate.key) }
+            .overlay { Rectangle().strokeBorder(Faceplate.ink) }
+    }
+}
+
+private struct PlayerOutputStatus: View {
+    let player: DeckPlayer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let label = player.route.label { outputStatus(label) }
+            if player.route == .wiredReady { WiredVolumeReadout() }
+        }
+    }
+
+    private func outputStatus(_ label: String) -> some View {
+        let status = label.uppercased()
         let statusWidth = (status as NSString).size(withAttributes: [
-            .font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: .medium)
+            .font: UIFont.monospacedSystemFont(ofSize: PlayerBadgeStyle.fontSize, weight: .medium)
         ]).width.rounded(.up)
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: PlayerBadgeStyle.itemSpacing) {
             Rectangle()
-                .fill(player.route == .ready ? Color(red: 0, green: 0.45, blue: 0.42) : Faceplate.orange)
+                .fill(player.route.isConnected ? Color(red: 0, green: 0.45, blue: 0.42) : Faceplate.orange)
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
-            Text("EP–136").fontWeight(.bold)
+            if player.audioOutput == .usb {
+                Text("EP–136").fontWeight(.bold)
+            }
             Text(status)
                 .fixedSize()
                 .contentTransition(.opacity)
                 .frame(width: statusWidth, alignment: .leading)
                 .clipped()
         }
-        .font(Faceplate.label(fontSize))
-        .textCase(.uppercase)
-        .lineLimit(1)
-        .padding(.horizontal, 7)
-        .frame(height: 26)
-        .background(Faceplate.key)
-        .overlay { Rectangle().strokeBorder(Faceplate.ink, lineWidth: 1) }
+        .modifier(PlayerBadgeStyle())
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: player.route)
         .accessibilityElement(children: .combine)
     }
 
-    private var rule: some View {
-        Rectangle()
-            .fill(Faceplate.ink)
-            .frame(height: 1)
-            .ignoresSafeArea(.container, edges: .horizontal)
+}
+
+private struct PlayerSidebar: View {
+    static let width: CGFloat = 58
+    static let cornerInset: CGFloat = 32
+    private static let wordmarkInset: CGFloat = 50
+    private static let brandScale: CGFloat = 0.92
+
+    enum Side: Equatable {
+        case left, right
+
+        init?(interfaceOrientation: UIInterfaceOrientation) {
+            switch interfaceOrientation {
+            case .landscapeLeft: self = .left
+            case .landscapeRight: self = .right
+            default: return nil
+            }
+        }
+
+        func alignment(in direction: LayoutDirection) -> Alignment {
+            (self == .left) == (direction == .leftToRight) ? .topLeading : .topTrailing
+        }
+
+        var rotation: Angle { .degrees(self == .left ? -90 : 90) }
+        var tappableBadgeOffset: CGFloat { self == .left ? 7 : -7 }
+        var badgeShift: CGFloat { self == .left ? 5 : -5 }
+    }
+
+    let player: DeckPlayer
+    let side: Side
+    let bottomInset: CGFloat
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            contents(scale: 1)
+            contents(scale: 0.8)
+            contents(scale: 0.64)
+        }
+        .padding(.top, side == .right ? Self.wordmarkInset : Self.cornerInset)
+        .padding(.bottom, max(side == .left ? Self.wordmarkInset : Self.cornerInset, bottomInset + 8))
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
+        .background(Faceplate.headerGray, ignoresSafeAreaEdges: [.top, .bottom])
+        .overlay(alignment: side.alignment(in: layoutDirection) == .topLeading ? .trailing : .leading) {
+            Rectangle().fill(Faceplate.ink).frame(width: 1)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func contents(scale: CGFloat) -> some View {
+        let wordmark = RailLabelLayout(scale: scale * Self.brandScale) {
+            PlayerBrand()
+                .scaleEffect(scale * Self.brandScale)
+                .rotationEffect(side.rotation)
+        }
+        .offset(x: side == .left ? 3 : -3)
+
+        return VStack(spacing: 2) {
+            if side == .right { wordmark } else { status }
+            Spacer(minLength: 8)
+            if side == .left { wordmark } else { status }
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if player.route.label != nil {
+            SidebarBadge(rotation: side.rotation) {
+                PlayerOutputStatus(player: player)
+            }
+            .offset(x: side.tappableBadgeOffset + side.badgeShift)
+        }
+    }
+}
+
+private struct SidebarBadge<Content: View>: View {
+    let rotation: Angle
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        RailLabelLayout(scale: 0.8) {
+            content()
+                .fixedSize()
+                .scaleEffect(0.8)
+                .rotationEffect(rotation)
+        }
+    }
+}
+
+private struct RailLabelLayout: Layout {
+    let scale: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let label = subviews.first else { return .zero }
+        let size = label.sizeThatFits(.unspecified)
+        return CGSize(width: size.height * scale, height: size.width * scale)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: .unspecified)
+    }
+}
+
+private struct SceneOrientationReader: UIViewControllerRepresentable {
+    @Binding var orientation: UIInterfaceOrientation
+
+    func makeUIViewController(context: Context) -> Reader {
+        let reader = Reader()
+        reader.start()
+        return reader
+    }
+
+    func updateUIViewController(_ reader: Reader, context: Context) {
+        reader.onChange = { value in
+            if orientation != value { orientation = value }
+        }
+        reader.report()
+    }
+
+    static func dismantleUIViewController(_ reader: Reader, coordinator: ()) {
+        reader.stop()
+    }
+
+    final class Reader: UIViewController {
+        var onChange: ((UIInterfaceOrientation) -> Void)?
+
+        func start() {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            NotificationCenter.default.addObserver(self, selector: #selector(report),
+                                                   name: UIDevice.orientationDidChangeNotification, object: nil)
+        }
+
+        func stop() {
+            onChange = nil
+            NotificationCenter.default.removeObserver(self)
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            report()
+        }
+
+        override func viewSafeAreaInsetsDidChange() {
+            super.viewSafeAreaInsetsDidChange()
+            report()
+        }
+
+        override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+            super.viewWillTransition(to: size, with: coordinator)
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.report() }
+        }
+
+        @objc func report() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let orientation = viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation else { return }
+                onChange?(orientation)
+            }
+        }
+    }
+}
+
+private struct WiredVolumeReadout: View {
+    private static let session = AVAudioSession.sharedInstance()
+    private static let updates = session
+        .publisher(for: \.outputVolume, options: [.new])
+        .receive(on: DispatchQueue.main)
+
+    @State private var volume: Float = 0
+
+    var body: some View {
+        let percent = Int((volume * 100).rounded())
+        let segmentCount = 8
+        let filledSegments = Int((volume * Float(segmentCount)).rounded())
+
+        HStack(spacing: 5) {
+            Image(systemName: volume == 0 ? "speaker.slash" : "speaker.wave.2")
+                .frame(width: 14)
+            HStack(spacing: 2) {
+                ForEach(0 ..< segmentCount, id: \.self) { index in
+                    Rectangle()
+                        .fill(index < filledSegments ? Faceplate.orange : Faceplate.rail)
+                        .frame(width: 3, height: 8)
+                }
+            }
+            Text("\(percent)%")
+                .frame(width: 26, alignment: .trailing)
+        }
+        .modifier(PlayerBadgeStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("iPhone output volume")
+        .accessibilityValue(Text("\(percent)%"))
+        .onAppear { volume = Self.session.outputVolume }
+        .onReceive(Self.updates) { volume = $0 }
     }
 }
 
 private struct DeckView: View {
+    private static let tapTempoIdleInterval: TimeInterval = 2
+
+    private enum TransportAction: String {
+        case play = "Play", pause = "Pause", cancel = "Cancel"
+
+        var icon: String {
+            switch self {
+            case .play: "play.fill"
+            case .pause: "pause.fill"
+            case .cancel: "xmark"
+            }
+        }
+    }
+
     let deck: DeckPlayer.Deck
     let player: DeckPlayer
     let compact: Bool
@@ -260,8 +782,18 @@ private struct DeckView: View {
     @State private var jogZoomTask: Task<Void, Never>?
     @State private var cueHoldTask: Task<Void, Never>?
     @State private var cueLight = true
+    @State private var tempoResetFlashTask: Task<Void, Never>?
+    @State private var flashesTempoReset = false
+    @State private var lastTempoTap: TimeInterval?
+    @State private var tapIntervals: [TimeInterval] = []
+    @State private var tapTempoTask: Task<Void, Never>?
+    @State private var tapsSetBaseline = false
 
-    private var spacing: CGFloat { compact ? 6 : 8 }
+    private var isListeningForTempo: Bool { tapIntervals.count >= 3 }
+    private var platterIsOrange: Bool { flashesTempoReset || isListeningForTempo }
+
+    private var spacing: CGFloat { Faceplate.deckInsets(compact: compact).top }
+    private var usesSingleDeckLayout: Bool { fillsHeight && !player.showsTwoDecks }
     private var elapsed: Double {
         if let jogDrag { return jogDrag.position }
         if let waveformScrub, liveSeek != nil { return waveformScrub.position }
@@ -269,6 +801,7 @@ private struct DeckView: View {
     }
     private var duration: Double { deck.track?.duration ?? 0 }
     private var secondsRemaining: Double { max(0, duration - elapsed).rounded(.up) }
+    private var remainingTime: String { timecode(secondsRemaining) }
     private var progress: Double { duration > 0 ? min(1, elapsed / duration) : 0 }
     private var waveformViewport: ClosedRange<Double> {
         guard duration > 0 else { return 0 ... 1 }
@@ -285,58 +818,43 @@ private struct DeckView: View {
         !deck.isCuePreviewing && (deck.isPlaying || deck.isPreparing)
     }
 
-    private var transportLabel: String {
-        if deck.isCuePreviewing { return "Play" }
-        if deck.isPreparing || deck.isWaitingForBeat { return "Cancel" }
-        return deck.isPlaying ? "Pause" : "Play"
+    private var showsPlayback: Bool {
+        liveSeek?.resumesPlayback ?? (deck.isResumingSeek || (deck.isPlaying && !deck.isCuePreviewing))
     }
 
-    private var transportState: String? {
-        if deck.isWaitingForBeat { return "Waiting" }
-        return deck.track == nil ? "Empty" : nil
+    private var transportAction: TransportAction {
+        if let liveSeek { return liveSeek.resumesPlayback ? .pause : .play }
+        if deck.isCuePreviewing { return .play }
+        if deck.isResumingSeek { return .pause }
+        if deck.isPreparing || deck.isWaitingForBeat || deck.isAdvancing { return .cancel }
+        return deck.isPlaying ? .pause : .play
     }
 
     var body: some View {
-        let insets = Faceplate.deckInsets(compact: compact)
-        VStack(spacing: spacing) {
-            HStack {
-                Faceplate.deckTitle("Deck \(deck.number)")
-                Spacer(minLength: 4)
-                Text("USB \(deck.usbPair)")
-                    .font(Faceplate.label())
-            }
-            .padding(.bottom, 4)
-            .overlay(alignment: .bottom) { Rectangle().fill(Faceplate.caseLine).frame(height: 1) }
+        Group {
+            if usesSingleDeckLayout {
+                singleDeckLayout
+            } else {
+                VStack(spacing: spacing) {
+                    trackDisplay
+                    dialPlate
 
-            trackDisplay
-            dialPlate
-
-            HStack(spacing: 7) {
-                playKey
-                cueKey
+                    HStack(spacing: spacing) {
+                        playKey
+                        cueKey
+                    }
+                }
             }
         }
-        .padding(.horizontal, insets.leading)
-        .padding(.top, insets.top)
-        .overlay(alignment: .trailing) {
-            if fillsHeight && deck.index == 0 {
-                Rectangle()
-                    .fill(Faceplate.ink)
-                    .frame(width: 1)
-                    .offset(x: 0.5)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .padding(.top, spacing)
         .padding(.bottom, spacing + KeyStyle.shadowOffset)
         .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil)
         .onChange(of: deck.track) {
             cancelLiveSeek()
             cancelJogZoom()
+            cancelTempoResetFlash()
+            cancelTapTempo()
             jogRotation = 0
-        }
-        .onChange(of: deck.isQuantized) { _, quantized in
-            if quantized { cancelJogZoom() }
         }
         .onChange(of: player.route) {
             cancelLiveSeek()
@@ -349,25 +867,47 @@ private struct DeckView: View {
             cancelLiveSeek()
             cancelJogZoom()
             cancelCueHold()
+            cancelTempoResetFlash()
+            cancelTapTempo()
             player.releaseCue(deck)
         }
     }
 
+    private var singleDeckLayout: some View {
+        GeometryReader { geometry in
+            let transportWidth = min(132, max(76, geometry.size.width * 0.16))
+
+            VStack(spacing: spacing) {
+                trackDisplay
+                HStack(spacing: spacing) {
+                    playKey.frame(width: transportWidth)
+                    dialPlate
+                    cueKey.frame(width: transportWidth)
+                }
+            }
+            .frame(height: geometry.size.height)
+        }
+    }
+
     private var playKey: some View {
-        TransportKey(
+        let action = transportAction
+        return TransportKey(
             enabled: deck.track != nil && player.route.canPlay,
-            name: "\(transportLabel) deck \(deck.number)",
-            style: KeyStyle(primary: true, playing: deck.isPlaying && !deck.isCuePreviewing),
+            name: "\(action.rawValue) deck \(deck.number)",
+            value: deck.isAdvancing ? "Loading next track" : (deck.isWaitingForBeat ? "Waiting for beat" : nil),
+            style: KeyStyle(
+                primary: true, playing: showsPlayback, fillsHeight: usesSingleDeckLayout
+            ),
             press: pressPlay
         ) {
-            Label(transportLabel, systemImage: deck.isCuePreviewing ? "play.fill"
-                  : deck.isPreparing || deck.isWaitingForBeat ? "xmark"
-                  : deck.isPlaying ? "pause.fill" : "play.fill")
+            Label(action.rawValue, systemImage: action.icon)
         }
     }
 
     private func pressPlay() {
+        let pausingSeek = liveSeek?.resumesPlayback == true
         cancelLiveSeek(keepingWaveform: true)
+        if pausingSeek, !deck.isPlaying && !deck.isPreparing { return }
         player.toggle(deck)
     }
 
@@ -376,7 +916,9 @@ private struct DeckView: View {
             enabled: deck.track != nil && player.route.canPlay,
             name: "Cue deck \(deck.number)",
             value: deck.cuePosition.map { timecode($0) },
-            style: KeyStyle(playing: cueLight && (deck.isAtCue || deck.isCuePreviewing)),
+            style: KeyStyle(
+                playing: cueLight && (deck.isAtCue || deck.isCuePreviewing), fillsHeight: usesSingleDeckLayout
+            ),
             press: beginCueHold,
             release: {
                 cancelCueHold()
@@ -445,11 +987,23 @@ private struct DeckView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
 
-            Text(deck.track == nil ? "–:––" : timecode(duration))
-                .font(Faceplate.label())
-                .foregroundStyle(Faceplate.screenMuted)
-                .fixedSize()
-                .accessibilityLabel(deck.track == nil ? "" : "Duration \(timecode(duration))")
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(deck.track == nil ? "–:––" : timecode(duration))
+                    .font(Faceplate.label())
+                    .foregroundStyle(Faceplate.screenMuted)
+                if deck.track != nil {
+                    Text(secondsRemaining > 0 ? "−\(remainingTime)" : remainingTime)
+                        .font(Faceplate.label(19, weight: .bold))
+                }
+            }
+            .fixedSize()
+            .accessibilityHidden(true)
+            if player.isLoadLocked(deck) {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Faceplate.screenMuted)
+                    .accessibilityHidden(true)
+            }
         }
         .frame(height: artworkSize)
     }
@@ -459,19 +1013,19 @@ private struct DeckView: View {
             Button(action: load) {
                 trackInfo
                     .padding(.horizontal, 7)
-                    .padding(.top, 6)
-                    .padding(.bottom, 2)
+                    .padding(.top, Faceplate.trackInfoTopInset)
+                    .padding(.bottom, Faceplate.trackInfoBottomInset)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(deck.isImporting)
+            .disabled(deck.isImporting || player.isLoadLocked(deck))
             .accessibilityLabel("Load track on deck \(deck.number)")
             .accessibilityValue([
                 deck.metadata?.title ?? deck.track?.name,
                 deck.metadata?.artist,
-                deck.track.map { "Duration \(timecode($0.duration))" }
+                deck.track.map { "Duration \(timecode($0.duration)), time remaining \(remainingTime)" }
             ].compactMap { $0 }.joined(separator: ", "))
-            .accessibilityHint("Choose a track from the library.")
+            .accessibilityHint(player.isLoadLocked(deck) ? "Pause the deck to load a track." : "Choose a track from the library.")
 
             GeometryReader { geometry in
                 Waveform(
@@ -493,7 +1047,7 @@ private struct DeckView: View {
                         }
                     }
             }
-            .frame(height: 44)
+            .frame(height: player.samplePads.visible && fillsHeight ? 42 : 52)
             .padding(.horizontal, 7)
         }
         .padding(.bottom, 3)
@@ -503,7 +1057,8 @@ private struct DeckView: View {
     }
 
     private var dialPlate: some View {
-        ZStack {
+        let minimumHeight: CGFloat = fillsHeight ? (player.samplePads.visible ? 92 : 112) : 174
+        return ZStack {
             Canvas { context, size in
                 var grid = Path()
                 for x in stride(from: 0.0, to: size.width, by: 14) {
@@ -519,37 +1074,36 @@ private struct DeckView: View {
             .accessibilityHidden(true)
 
             GeometryReader { geometry in
-                let diameter = min(geometry.size.width - 12, geometry.size.height - 12)
+                let sideClearance = usesSingleDeckLayout ? TempoFader.columnWidth + 2 * spacing : 6
+                let diameter = min(geometry.size.width - 2 * sideClearance, geometry.size.height - 12)
                 dial(diameter: max(0, diameter))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minHeight: compact ? 112 : 160, maxHeight: fillsHeight ? .infinity : 160)
+        .frame(minHeight: minimumHeight, maxHeight: fillsHeight ? .infinity : minimumHeight)
         .background(Faceplate.plate)
         .overlay { Rectangle().strokeBorder(Faceplate.caseLine.opacity(0.55), lineWidth: 1).allowsHitTesting(false) }
-        .overlay {
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    dialControls
-                    Spacer(minLength: 0)
-                    TempoFader(deck: deck) { player.setManualTempo(deck, ratio: $0) }
+        .overlay(alignment: .trailing) {
+            if usesSingleDeckLayout {
+                TempoFader(deck: deck, range: player.tempoRange.bounds, fillsColumn: true) {
+                    player.setManualTempo(deck, ratio: $0)
                 }
-                .frame(height: min(132, geometry.size.height))
+                .padding(spacing)
+            } else {
+                HStack(spacing: 0) {
+                    if player.showsTwoDecks { syncControls }
+                    Spacer(minLength: 0)
+                    TempoFader(deck: deck, range: player.tempoRange.bounds) {
+                        player.setManualTempo(deck, ratio: $0)
+                    }
+                }
+                .padding(.vertical, spacing)
             }
         }
     }
 
-    private var dialControls: some View {
-        VStack(spacing: 0) {
-            Toggle("Deck mode", isOn: Bindable(deck).isQuantized)
-                .toggleStyle(DeckModeToggleStyle())
-                .disabled(deck.beatGrid == nil)
-                .accessibilityLabel("Deck \(deck.number) mode")
-                .accessibilityValue(deck.isQuantized ? "Quantize" : "Jog")
-                .accessibilityHint(deck.isQuantized
-                    ? "Pausing and seeking snap to a beat. Switch to jog to move the platter by hand."
-                    : "Drag around the platter to move forward or backward.")
-
+    private var syncControls: some View {
+        VStack(spacing: spacing) {
             Button("Master") { player.makeMaster(deck) }
                 .buttonStyle(DialKeyStyle(active: isMaster))
                 .disabled(deck.bpm == nil)
@@ -568,55 +1122,73 @@ private struct DeckView: View {
         .frame(width: 65)
     }
 
-    private func bpmReadout(_ text: String, name: String, description: String, color: Color, size: CGFloat = 11) -> some View {
-        Text(text)
-            .foregroundStyle(color)
-            .font(Faceplate.label(size, weight: .semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                LongPressGesture().exclusively(before: TapGesture(count: 2))
-                    .onEnded { _ in player.setManualTempo(deck, ratio: 1) }
-            )
-            .accessibilityLabel("\(name), deck \(deck.number)")
-            .accessibilityValue(description)
-            .accessibilityAction(named: Text("Reset tempo")) { player.setManualTempo(deck, ratio: 1) }
+    private var bpmReadout: some View {
+        let precision = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 1))
+        let current = deck.effectiveBPM?.formatted(precision)
+        let original = deck.originalBPM?.formatted(precision)
+        let adjusted = deck.tempoRatio != 1
+        let change = adjusted ? tempoChangeLabel(deck.tempoRatio) : "0%"
+        let description = [
+            current.map { "\($0) BPM" } ?? "Tempo unavailable",
+            isListeningForTempo ? "Listening for tempo taps" : original.map { "originally \($0) BPM" },
+            "\(change) from original tempo"
+        ].compactMap { $0 }.joined(separator: ", ")
+
+        return VStack(spacing: 1) {
+            Text("BPM")
+                .font(Faceplate.label(10, weight: .semibold))
+                .foregroundStyle(platterIsOrange ? Faceplate.ink : Faceplate.screenMuted)
+            Text(current ?? "—")
+                .font(Faceplate.label(compact ? 24 : 28, weight: .bold))
+                .foregroundStyle(platterIsOrange ? Faceplate.ink : Faceplate.screenInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(change)
+                .font(Faceplate.label(10, weight: .semibold))
+                .foregroundStyle(platterIsOrange ? Faceplate.ink : (adjusted ? Faceplate.orange : Faceplate.screenMuted))
+                .opacity(deck.track == nil ? 0 : 1)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            LongPressGesture().exclusively(before: TapGesture())
+                .onEnded { gesture in
+                    guard !isDraggingPlatter else { return }
+                    switch gesture {
+                    case .first: resetTempo()
+                    case .second: tapPlatter()
+                    }
+                },
+            including: deck.track == nil ? .none : .all
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("BPM, deck \(deck.number)")
+        .accessibilityValue(description)
+        .accessibilityAction(named: Text("Tap tempo"), tapPlatter)
+        .accessibilityAction(named: Text("Reset tempo"), resetTempo)
+        .accessibilityHidden(deck.track == nil)
     }
 
     private func dial(diameter: CGFloat) -> some View {
-        let remaining = timecode(secondsRemaining)
-        let countdown = secondsRemaining > 0 ? "−\(remaining)" : remaining
-        let captionOffset: CGFloat = compact ? 21 : 23
-        let adjusted = deck.tempoRatio != 1
-        let precision = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0 ... 1))
-        let original = deck.originalBPM?.formatted(precision)
-        let current = deck.effectiveBPM?.formatted(precision)
-        let originalLabel = original.map { "\($0) BPM" } ?? "— BPM"
-        let originalDescription = original.map { "\($0) BPM, original tempo" } ?? "Tempo unavailable"
-        let change = tempoChangeLabel(deck.tempoRatio)
-        let adjustedLabel = current ?? change
-        let adjustedDescription = current.flatMap { current in original.map { "\(current) BPM, originally \($0) BPM" } }
-            ?? "\(change) from original tempo"
+        let centerInset: CGFloat = usesSingleDeckLayout ? 19 : 13
         return ZStack {
             Circle().fill(Faceplate.key).strokeBorder(Faceplate.caseLine)
             PlatterRing(
                 elapsed: elapsed,
                 duration: duration,
-                beatGrid: deck.isQuantized && jogDrag == nil ? deck.beatGrid : nil,
-                tickRotation: deck.isQuantized && jogDrag == nil ? 0 : jogRotation + (jogDrag?.rotation ?? 0),
-                isSpinning: deck.isPlaying && liveSeek == nil
+                beatGrid: deck.beatGrid,
+                tickRotation: jogRotation + (jogDrag?.rotation ?? 0),
+                isSpinning: deck.isPlaying && liveSeek == nil,
+                wideRing: usesSingleDeckLayout
             )
-            Circle().fill(Faceplate.screen).padding(13)
-            Circle().strokeBorder(Faceplate.caseLine, lineWidth: 3).padding(12)
+            Circle().fill(platterIsOrange ? Faceplate.orange : Faceplate.screen).padding(centerInset)
+            Circle().strokeBorder(Faceplate.caseLine, lineWidth: 3).padding(centerInset - 1)
 
-            if deck.track != nil && (!deck.isQuantized || jogDrag != nil) {
+            if deck.track != nil {
                 Color.clear.contentShape(Circle())
-                    .gesture(platterGesture(diameter: diameter))
+                    .simultaneousGesture(TapGesture().onEnded { _ in tapPlatter() })
                     .accessibilityElement()
                     .accessibilityLabel("Jog platter, deck \(deck.number)")
-                    .accessibilityValue("Time remaining \(remaining)")
+                    .accessibilityValue("Time remaining \(remainingTime)")
                     .accessibilityAdjustableAction { direction in
                         switch direction {
                         case .increment: player.jog(deck, by: 0.25)
@@ -626,42 +1198,82 @@ private struct DeckView: View {
                     }
             }
 
-            ZStack {
-                Text(deck.track == nil ? "–:––" : countdown)
-                    .font(Faceplate.label(compact ? 21 : 24, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .accessibilityLabel(deck.track == nil ? "No track loaded" : "Time remaining \(remaining)")
-                    .allowsHitTesting(false)
-                if deck.track != nil {
-                    bpmReadout(
-                        originalLabel,
-                        name: adjusted ? "Original BPM" : "BPM",
-                        description: originalDescription,
-                        color: adjusted ? Faceplate.screenMuted : Faceplate.screenInk,
-                        size: 10
-                    )
-                    .offset(y: 2 - captionOffset)
-                }
-                if adjusted {
-                    bpmReadout(adjustedLabel, name: "BPM", description: adjustedDescription, color: Faceplate.orange)
-                        .offset(y: captionOffset)
-                } else if let transportState {
-                    Text(transportState)
-                        .font(Faceplate.label(9))
-                        .textCase(.uppercase)
-                        .foregroundStyle(Faceplate.screenMuted)
-                        .offset(y: captionOffset)
-                        .allowsHitTesting(false)
-                }
-            }
-            .foregroundStyle(Faceplate.screenInk)
-            .padding(.horizontal, 19)
+            bpmReadout.padding(.horizontal, centerInset + 6)
         }
         .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+        .gesture(platterGesture(diameter: diameter), including: deck.track == nil ? .none : .all)
         .onChange(of: isDraggingPlatter) { _, dragging in
             if !dragging { finishPlatterJog() }
         }
+    }
+
+    private func resetTempo() {
+        guard deck.track != nil, !isListeningForTempo else { return }
+        cancelTapTempo()
+        player.setManualTempo(deck, ratio: 1)
+        cancelTempoResetFlash()
+        flashesTempoReset = true
+        let steady = reduceMotion
+        tempoResetFlashTask = Task {
+            do {
+                try await Task.sleep(for: steady ? .milliseconds(500) : .milliseconds(140))
+                flashesTempoReset = false
+                if !steady {
+                    try await Task.sleep(for: .milliseconds(120))
+                    flashesTempoReset = true
+                    try await Task.sleep(for: .milliseconds(140))
+                    flashesTempoReset = false
+                }
+                tempoResetFlashTask = nil
+            } catch {
+                // A new reset or leaving the platter cancels the previous confirmation.
+            }
+        }
+    }
+
+    private func cancelTempoResetFlash() {
+        tempoResetFlashTask?.cancel()
+        tempoResetFlashTask = nil
+        flashesTempoReset = false
+    }
+
+    private func tapPlatter() {
+        guard deck.track != nil, !isDraggingPlatter else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastTempoTap {
+            let interval = now - lastTempoTap
+            if interval >= Self.tapTempoIdleInterval {
+                cancelTapTempo()
+            } else if interval >= 0.2 {
+                if tapIntervals.count == 6 { tapIntervals.removeFirst() }
+                tapIntervals.append(interval)
+                if isListeningForTempo {
+                    let bpm = 60 * Double(tapIntervals.count) / tapIntervals.reduce(0, +)
+                    player.setTappedBPM(bpm, on: deck, setsBaseline: tapsSetBaseline)
+                }
+            }
+        }
+        if lastTempoTap == nil { tapsSetBaseline = deck.originalBPM == nil }
+        lastTempoTap = now
+        guard isListeningForTempo else { return }
+        tapTempoTask?.cancel()
+        tapTempoTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(Self.tapTempoIdleInterval))
+                try Task.checkCancellation()
+                cancelTapTempo()
+            } catch {
+                // The latest tap restarts the timeout.
+            }
+        }
+    }
+
+    private func cancelTapTempo() {
+        tapTempoTask?.cancel()
+        tapTempoTask = nil
+        lastTempoTap = nil
+        tapIntervals = []
     }
 
     private func platterGesture(diameter: CGFloat) -> some Gesture {
@@ -691,13 +1303,14 @@ private struct DeckView: View {
 
     private func finishPlatterJog() {
         guard let drag = jogDrag else { return }
-        jogRotation = (jogRotation + drag.rotation).truncatingRemainder(dividingBy: 360)
+        if deck.beatGrid == nil {
+            jogRotation = (jogRotation + drag.rotation).truncatingRemainder(dividingBy: 360)
+        }
         if liveSeek?.lastPosition == nil, drag.rotation == 0 {
             cancelLiveSeek()
             return
         }
         finishLiveSeek(at: drag.position)
-        guard !deck.isQuantized else { return }
         jogZoomTask = Task {
             do {
                 try await Task.sleep(for: .seconds(1))
@@ -735,7 +1348,7 @@ private struct DeckView: View {
     private func finishWaveformScrub(at point: CGPoint?, width: CGFloat) {
         guard width > 0, duration > 0, var scrub = waveformScrub else { return }
         if let point { scrub.move(to: point, from: scrub.position, width: width, duration: duration) }
-        finishLiveSeek(at: deck.seekPosition(to: scrub.position, duration: duration))
+        finishLiveSeek(at: player.quantizedPosition(scrub.position, on: deck, duration: duration))
     }
 
     private func finishLiveSeek(at position: Double) {
@@ -858,6 +1471,7 @@ private struct PlatterRing: View {
     let beatGrid: BeatGrid?
     let tickRotation: Double
     let isSpinning: Bool
+    let wideRing: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var rotation: Double = 0
@@ -874,7 +1488,8 @@ private struct PlatterRing: View {
             rotation: rotation,
             tickRotation: tickRotation,
             showsDot: duration > 0,
-            flashesOnBeats: beatGrid != nil && isSpinning && !reduceMotion
+            flashesOnBeats: beatGrid != nil && isSpinning && !reduceMotion,
+            wideRing: wideRing
         )
             .onChange(of: targetRotation, initial: true) { previous, current in
                 let advance = current - previous
@@ -893,6 +1508,7 @@ private struct PlatterRingFace: View, Animatable {
     let tickRotation: Double
     let showsDot: Bool
     let flashesOnBeats: Bool
+    let wideRing: Bool
 
     var animatableData: Double {
         get { rotation }
@@ -915,32 +1531,37 @@ private struct PlatterRingFace: View, Animatable {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let outer = max(1, center.x - 5)
+            let tickScale: CGFloat = wideRing ? 1.5 : 1
             let pulse = beatFlash
-            let strength = pulse?.strength ?? 0
+            let strength = CGFloat(pulse?.strength ?? 0)
             var ticks = Path()
             var flash = Path()
             for tick in 0 ..< 36 {
                 let angle = (Double(tick) * 10 + tickRotation) * .pi / 180
                 let dx = sin(angle)
                 let dy = cos(angle)
-                let inner = outer - (tick.isMultiple(of: 9) ? 6 : 3)
+                let tickLength: CGFloat = tick.isMultiple(of: 9) ? 6 : 3
+                let inner = outer - tickLength * tickScale - (wideRing ? 2 : 0)
                 let start = CGPoint(x: center.x + outer * dx, y: center.y - outer * dy)
                 let end = CGPoint(x: center.x + inner * dx, y: center.y - inner * dy)
                 ticks.move(to: start)
                 ticks.addLine(to: end)
                 if tick == pulse?.tick {
-                    flash.move(to: CGPoint(x: start.x + 3 * strength * dx, y: start.y - 3 * strength * dy))
-                    flash.addLine(to: CGPoint(x: end.x - 0.75 * strength * dx, y: end.y + 0.75 * strength * dy))
+                    let reach = strength * tickScale
+                    flash.move(to: CGPoint(x: start.x + 3 * reach * dx, y: start.y - 3 * reach * dy))
+                    flash.addLine(to: CGPoint(x: end.x - 0.75 * reach * dx, y: end.y + 0.75 * reach * dy))
                 }
             }
             context.stroke(ticks, with: .color(Faceplate.caseLine), lineWidth: 1)
-            context.stroke(flash, with: .color(Faceplate.orange.opacity(strength)), lineWidth: 1 + 2.25 * strength)
+            context.stroke(
+                flash, with: .color(Faceplate.orange.opacity(strength)), lineWidth: 1 + 2.25 * strength * tickScale
+            )
 
             if showsDot {
                 // The dot waits at the top until the first detected beat.
                 let angle = max(0, rotation) * .pi / 180
-                let radius = center.x - 6.5
-                let dotSize: CGFloat = 9
+                let radius = center.x - (wideRing ? 9.5 : 6.5)
+                let dotSize: CGFloat = wideRing ? 13 : 9
                 let dot = CGRect(
                     x: center.x + radius * sin(angle) - dotSize / 2,
                     y: center.y - radius * cos(angle) - dotSize / 2,
@@ -979,7 +1600,7 @@ private struct DownloadArtwork: View {
     }
 }
 
-private struct Waveform: View {
+struct Waveform: View {
     let peaks: [Float]
     let progress: Double
     let cueProgress: Double?
@@ -1010,7 +1631,7 @@ private struct Waveform: View {
             let peakCount = Double(peaks.count)
             let overviewHeight = mid - 2
             let detailHeight = mid * 0.60
-            let barCount = min(144, max(1, Int(size.width / 2.3)))
+            let barCount = max(1, Int(size.width / 2.3))
             let step = size.width / CGFloat(barCount)
             for index in 0 ..< (peaks.isEmpty ? 0 : barCount) {
                 let from = start + Double(index) / Double(barCount) * span
@@ -1090,16 +1711,19 @@ private struct Waveform: View {
 }
 
 private struct TempoFader: View {
+    static let columnWidth: CGFloat = 44
+
     let deck: DeckPlayer.Deck
+    let range: ClosedRange<Double>
+    var fillsColumn = false
     let adjust: (Double) -> Void
 
-    private var range: ClosedRange<Double> { DeckPlayer.manualTempoRange }
     private var enabled: Bool { deck.track != nil }
 
     var body: some View {
         GeometryReader { geometry in
-            let railWidth: CGFloat = 26
-            let center = geometry.size.width - 6 - railWidth / 2
+            let railWidth: CGFloat = fillsColumn ? geometry.size.width : 26
+            let center = fillsColumn ? geometry.size.width / 2 : geometry.size.width - 6 - railWidth / 2
             let top: CGFloat = 15
             let travel = max(1, geometry.size.height - 2 * top)
             let ratio = min(max(deck.tempoRatio, range.lowerBound), range.upperBound)
@@ -1109,7 +1733,7 @@ private struct TempoFader: View {
                 RoundedRectangle(cornerRadius: 3)
                     .fill(Faceplate.rail)
                     .strokeBorder(Faceplate.caseLine, lineWidth: 1)
-                    .frame(width: railWidth, height: travel + 18)
+                    .frame(width: railWidth, height: geometry.size.height)
                     .position(x: center, y: top + travel / 2)
                 Rectangle()
                     .fill(Faceplate.screen)
@@ -1142,7 +1766,7 @@ private struct TempoFader: View {
             })
             .allowsHitTesting(enabled)
         }
-        .frame(width: 65)
+        .frame(width: fillsColumn ? Self.columnWidth : 65)
         .accessibilityElement()
         .accessibilityLabel("Tempo fader, deck \(deck.number)")
         .accessibilityValue(deck.tempoRatio == 1 ? "Original tempo" : tempoChangeLabel(deck.tempoRatio))
@@ -1158,70 +1782,25 @@ private struct TempoFader: View {
     }
 }
 
-private struct DeckModeToggleStyle: ToggleStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Faceplate.key)
-                    .strokeBorder(Faceplate.ink, lineWidth: 1)
-                    .frame(width: 52, height: 22)
-                    .offset(y: 2)
-
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Faceplate.orange.opacity(0.6))
-                    .strokeBorder(Faceplate.ink, lineWidth: 1.25)
-                    .frame(width: 26, height: 24)
-                    .offset(x: (configuration.isOn ? -13 : 13) + 2, y: 2)
-
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Faceplate.orange)
-                    .strokeBorder(Faceplate.ink, lineWidth: 1.25)
-                    .frame(width: 26, height: 23)
-                    .offset(x: configuration.isOn ? -13 : 13, y: -2)
-
-                HStack(spacing: 0) {
-                    Text("Q").frame(width: 26).opacity(isEnabled ? 1 : 0.45)
-                    Text("J").frame(width: 26)
-                }
-                .font(Faceplate.label(12, weight: .bold))
-                .foregroundStyle(Faceplate.ink)
-            }
-            .frame(width: 65, height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isToggle)
-        .animation(.easeInOut(duration: 0.15), value: configuration.isOn)
-    }
-}
-
 private struct DialKeyStyle: ButtonStyle {
     let active: Bool
-    var faceWidth: CGFloat = 50
-    var fontSize: CGFloat = 10
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Faceplate.label(fontSize, weight: .bold))
+            .font(Faceplate.label(11, weight: .bold))
             .textCase(.uppercase)
             .foregroundStyle(Faceplate.ink.opacity(enabled ? 1 : 0.5))
-            .frame(width: faceWidth, height: 23)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(active ? Faceplate.orange : Faceplate.key)
             .overlay { Rectangle().strokeBorder(Faceplate.caseLine, lineWidth: 1) }
             .opacity(configuration.isPressed ? 0.75 : 1)
-            .padding(.trailing, 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .padding(.horizontal, 6)
             .contentShape(Rectangle())
     }
 }
 
-private struct TransportKey<Label: View>: View {
+struct TransportKey<Label: View>: View {
     let enabled: Bool
     let name: String
     var value: String? = nil
@@ -1379,11 +1958,14 @@ private struct TransportTouchArea: UIViewRepresentable {
     }
 }
 
-private struct KeyStyle {
+struct KeyStyle {
     static let shadowOffset: CGFloat = 2
 
     var primary = false
     var playing = false
+    var fillsHeight = false
+    var minimumHeight: CGFloat = 52
+    var padPlayback: PadPlaybackFill?
 
     func face(_ label: some View, pressed: Bool, enabled: Bool) -> some View {
         label
@@ -1393,9 +1975,12 @@ private struct KeyStyle {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 5)
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(maxWidth: .infinity, minHeight: minimumHeight, maxHeight: fillsHeight ? .infinity : nil)
             .foregroundStyle(Faceplate.ink.opacity(enabled ? 1 : 0.55))
-            .background(playing ? Faceplate.orange : primary ? Faceplate.rail : Faceplate.key)
+            .background {
+                (playing ? Faceplate.orange : primary ? Faceplate.rail : Faceplate.key)
+                    .overlay { padPlayback }
+            }
             .overlay { Rectangle().strokeBorder(Faceplate.ink, lineWidth: 1).allowsHitTesting(false) }
             .offset(x: pressed ? Self.shadowOffset : 0, y: pressed ? Self.shadowOffset : 0)
             .background { Faceplate.caseLine.offset(x: Self.shadowOffset, y: Self.shadowOffset) }
@@ -1409,5 +1994,5 @@ private func timecode(_ seconds: Double) -> String {
 }
 
 private func tempoChangeLabel(_ ratio: Double) -> String {
-    String(format: "%+.1f%%", (ratio - 1) * 100)
+    String(format: "%+.1f%%", locale: Locale.current, (ratio - 1) * 100)
 }

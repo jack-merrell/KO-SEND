@@ -37,11 +37,33 @@ struct LocalTrack: Equatable, Sendable {
             try decoder.read(into: $0.baseAddress!, frames: 1)
         }
         guard read == 1 else { throw ImportError.empty }
-        return LocalTrack(url: url, name: url.lastPathComponent, duration: decoder.duration, access: access)
+        let name = SampleFiles.contains(url) ? SampleFiles.title(for: url) : url.lastPathComponent
+        return LocalTrack(url: url, name: name, duration: decoder.duration, access: access)
     }
 
     func makeDecoder() throws -> TrackDecoder {
         try access.read(url) { try TrackDecoder(url: $0) }
+    }
+
+    func firstAudiblePosition() throws -> Double {
+        let decoder = try makeDecoder()
+        let rate = min(12_000, decoder.sourceFormat.mSampleRate)
+        try decoder.prepare(outputRate: rate, position: 0)
+        let channels = Int(decoder.channels)
+        let blockSize: UInt32 = 4096
+        let samples = UnsafeMutablePointer<Float>.allocate(capacity: Int(blockSize) * channels)
+        defer { samples.deallocate() }
+
+        var framesScanned = 0
+        let threshold: Float = 0.001 // −60 dBFS
+        while true {
+            let frames = Int(try decoder.read(into: samples, frames: blockSize))
+            guard frames > 0 else { return 0 }
+            if let sample = (0 ..< (frames * channels)).first(where: { abs(samples[$0]) >= threshold }) {
+                return min(duration, Double(framesScanned + sample / channels) / rate)
+            }
+            framesScanned += frames
+        }
     }
 
     func readMetadata() async -> TrackMetadata? {

@@ -18,6 +18,12 @@
 		D1000000000000000000000C /* LibraryDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000C /* LibraryDatabase.swift */; };
 		D1000000000000000000000D /* TrackBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000D /* TrackBrowser.swift */; };
 		D1000000000000000000000E /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000E /* LaunchScreen.storyboard */; };
+		D1000000000000000000000F /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000F /* SettingsView.swift */; };
+		D10000000000000000000010 /* SidekickRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000010 /* SidekickRecorder.swift */; };
+		D10000000000000000000011 /* MemoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000011 /* MemoStore.swift */; };
+		D10000000000000000000012 /* MemoRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000012 /* MemoRecorder.swift */; };
+		D10000000000000000000013 /* MemoScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000013 /* MemoScreen.swift */; };
+		D10000000000000000000014 /* SamplerPads.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000014 /* SamplerPads.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +41,12 @@
 		D2000000000000000000000C /* LibraryDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDatabase.swift; sourceTree = "<group>"; };
 		D2000000000000000000000D /* TrackBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackBrowser.swift; sourceTree = "<group>"; };
 		D2000000000000000000000E /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		D2000000000000000000000F /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		D20000000000000000000010 /* SidekickRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidekickRecorder.swift; sourceTree = "<group>"; };
+		D20000000000000000000011 /* MemoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoStore.swift; sourceTree = "<group>"; };
+		D20000000000000000000012 /* MemoRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoRecorder.swift; sourceTree = "<group>"; };
+		D20000000000000000000013 /* MemoScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoScreen.swift; sourceTree = "<group>"; };
+		D20000000000000000000014 /* SamplerPads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SamplerPads.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -70,6 +82,12 @@
 				D2000000000000000000000B /* TrackLibrary.swift */,
 				D2000000000000000000000C /* LibraryDatabase.swift */,
 				D2000000000000000000000D /* TrackBrowser.swift */,
+				D2000000000000000000000F /* SettingsView.swift */,
+				D20000000000000000000010 /* SidekickRecorder.swift */,
+				D20000000000000000000011 /* MemoStore.swift */,
+				D20000000000000000000012 /* MemoRecorder.swift */,
+				D20000000000000000000013 /* MemoScreen.swift */,
+				D20000000000000000000014 /* SamplerPads.swift */,
 				D2000000000000000000000E /* LaunchScreen.storyboard */,
 				D20000000000000000000007 /* Info.plist */,
 			);
@@ -161,6 +179,12 @@
 				D1000000000000000000000B /* TrackLibrary.swift in Sources */,
 				D1000000000000000000000C /* LibraryDatabase.swift in Sources */,
 				D1000000000000000000000D /* TrackBrowser.swift in Sources */,
+				D1000000000000000000000F /* SettingsView.swift in Sources */,
+				D10000000000000000000010 /* SidekickRecorder.swift in Sources */,
+				D10000000000000000000011 /* MemoStore.swift in Sources */,
+				D10000000000000000000012 /* MemoRecorder.swift in Sources */,
+				D10000000000000000000013 /* MemoScreen.swift in Sources */,
+				D10000000000000000000014 /* SamplerPads.swift in Sources */,
 				D10000000000000000000005 /* USBOutput.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

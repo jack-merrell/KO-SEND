@@ -9,6 +9,10 @@ struct LibraryFolder: Codable, Identifiable, Sendable {
     var path: String
     var bookmark: Data
     var available: Bool
+
+    var displayName: String {
+        SampleFiles.isLibraryFolder(URL(fileURLWithPath: path, isDirectory: true)) ? "Clips" : name
+    }
 }
 
 struct LibraryLocation: Codable, Hashable, Sendable {
@@ -23,7 +27,10 @@ struct LibraryTrack: Codable, Identifiable, Sendable {
     var revision: FileRevision
     var available: Bool
 
-    var filename: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
+    var filename: String {
+        let url = URL(fileURLWithPath: path)
+        return SampleFiles.contains(url) ? SampleFiles.title(for: url) : url.deletingPathExtension().lastPathComponent
+    }
 }
 
 struct FileRevision: Codable, Hashable, Sendable {
@@ -87,6 +94,12 @@ struct LibraryRow: Identifiable, Sendable {
     var analysis: LibraryAnalysis?
     var id: UUID { track.id }
     var title: String { analysis?.title ?? track.filename }
+
+    func titlePrecedes(_ other: LibraryRow) -> Bool {
+        let order = title.localizedStandardCompare(other.title)
+        if order != .orderedSame { return order == .orderedAscending }
+        return track.path < other.track.path
+    }
 }
 
 struct LibraryDeckTrack: Sendable {
@@ -255,6 +268,7 @@ private enum ScanEvent: Sendable {
 final class TrackLibrary {
     private(set) var folders: [LibraryFolder] = []
     private(set) var rows: [LibraryRow] = []
+    private(set) var manualOrder: [UUID] = []
     private(set) var isScanning = false
     private(set) var isAnalyzing = false
     private(set) var prioritizing: Set<UUID> = []
@@ -277,6 +291,35 @@ final class TrackLibrary {
     }
 
     func clearIssue() { issue = nil }
+
+    var rowsInManualOrder: [LibraryRow] {
+        let ranks = Dictionary(uniqueKeysWithValues: manualOrder.enumerated().map { ($0.element, $0.offset) })
+        return rows.sorted { lhs, rhs in
+            let left = ranks[lhs.id] ?? Int.max
+            let right = ranks[rhs.id] ?? Int.max
+            return left == right ? lhs.titlePrecedes(rhs) : left < right
+        }
+    }
+
+    func tracksFollowing(_ id: UUID) -> [UUID] {
+        let ordered = rowsInManualOrder
+        guard let index = ordered.firstIndex(where: { $0.id == id }) else { return [] }
+        return ordered.dropFirst(index + 1).compactMap { row in
+            row.track.available && row.analysis?.failure == nil ? row.id : nil
+        }
+    }
+
+    func saveManualOrder(_ order: [UUID]) async -> Bool {
+        let currentOrder = order.filter { rowByID[$0] != nil }
+        do {
+            try await database.saveManualOrder(currentOrder)
+            manualOrder = currentOrder
+            return true
+        } catch {
+            issue = "Couldn't save track order. \(error.localizedDescription)"
+            return false
+        }
+    }
 
     func addFolder(_ url: URL, replacing id: UUID? = nil) async {
         do {
@@ -383,6 +426,7 @@ final class TrackLibrary {
         guard !loaded else { return }
         folders = snapshot.folders
         rows = snapshot.rows
+        manualOrder = snapshot.manualOrder
         rebuildIndex()
         loaded = true
     }
